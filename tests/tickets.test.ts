@@ -168,6 +168,12 @@ describe('importTickets: blocking edges', () => {
     ['01 (needs the Node 2 upgrade)', ['f#1'], /mentions 02, but not/],
     ['02 and the tests it brings', ['f#2'], /mentions "Tests", but not/],
     ['01 02 must land first', ['f#1'], /mentions 02, but not/],
+    // brackets after a reference are not split or read: what they mention is said; a link's target is not read at all
+    ['01 (schema and API)', ['f#1'], /mentions "API", but not as a blocker/],
+    ['01 (until the schema, API and tests land)', ['f#1'], /mentions "API", "Tests", but not as blockers/],
+    ['01 (schema), 02 (API)', ['f#1', 'f#2'], null],
+    ['[01, 02]', ['f#1', 'f#2'], null],
+    ['[the API ticket](./02-api.md)', [], /no blocker recognised .*, which mentions "API"/],
     // a number that is no ticket of the set stays silent away from an item's start: a date, "Node 20"
     ['01 (needs the Node 20 upgrade)', ['f#1'], null],
     ['01 (after the 2026-03-01 freeze)', ['f#1'], null],

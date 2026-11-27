@@ -191,6 +191,9 @@ describe('importTickets: blocking edges', () => {
     ['the fix in https://github.com/org/repo/pull/5', [], /no blocker recognised .*, which mentions 05 \(no edge\)$/],
     ['src/api/client.ts must exist', [], /no blocker recognised .*, which mentions "API" \(no edge\)$/],
     ['#1/#2', ['f#1', 'f#2'], null],
+    ['01 / 02 / 03', ['f#1', 'f#2', 'f#3'], null],
+    ['since 2024/05', [], /no blocker recognised .*, which mentions 05 \(no edge\)$/],
+    ['02, see https://x.com/2024/05/post', ['f#2'], /mentions 05, but not/],
     // brackets after a reference are not split or read: what they mention is said; a link's target is not read at all
     ['01 (schema and API)', ['f#1'], /mentions "API", but not as a blocker/],
     ['01 (until the schema, API and tests land)', ['f#1'], /mentions "API", "Tests", but not as blockers/],

@@ -84,15 +84,64 @@ describe('parseTickets', () => {
     expect(skipped[3].why).toMatch(/title/)
   })
 
-  it('a Blocked by value runs over following lines until the next field, checkbox or heading', () => {
+  it('a list right under a field with an empty line is its value, blank lines between items too; a field, checkbox or heading ends it', () => {
     const { tickets } = parseTickets([{ name: '03-c.md', text: '# 03: C\n\n**Blocked by:**\n- 01: Add schema\n\n- 02: API\n**Status:** ready\nmore status\n\n- [ ] done when\n\n## Notes\nkept' }])
     expect(tickets[0].blockedText).toBe('- 01: Add schema\n\n- 02: API')
     expect(tickets[0].body).toBe('- [ ] done when\n\n## Notes\nkept')
   })
+
+  it('a field ends at a blank line: the prose after it is body, for Blocked by and Status alike', () => {
+    const text = '# 03: C\n\n**Blocked by:** 01\n\nAcceptance criteria (3 of them):\n- [ ] a\n\n**Status:** ready\n\nNotes for the agent.\n'
+    expect(parseTickets([{ name: '03-c.md', text }]).tickets[0]).toMatchObject({ blockedText: '01', body: 'Acceptance criteria (3 of them):\n- [ ] a\n\nNotes for the agent.' })
+  })
+
+  it.each([
+    ['**Blocked by:** 01', '01'],
+    ['**Blocked by**: 01', '01'],
+    ['**Blocked by** 01', '01'],
+    ['*Blocked by:* 01', '01'],
+    ['Blocked by: 01', '01'],
+    ['- blocked by: 01', '01'],
+    ['**Blocked by:** 01\n02: API', '01\n02: API'],
+    ['## Blocked by\n\n- 01\n- 02', '- 01\n- 02'],
+    ['### Blocked by:\n01, 02', '01, 02']
+  ])('reads the Blocked by field written as %j', (field, value) => {
+    for (const status of ['**Status:** ready', 'Status: ready', '*Status:* ready', '## Status\n\nready']) {
+      const { tickets } = parseTickets([{ name: '03-c.md', text: `# 03: C\n\n${field}\n\n${status}\n\nbody line\n` }])
+      expect(tickets[0]).toMatchObject({ blockedText: value, body: 'body line' })
+    }
+  })
+
+  it('a file with no Blocked by field has no value, which is not an empty one', () => {
+    const [none, empty] = parseTickets([
+      { name: '01-a.md', text: '# 01: A\n\nNo fields.\n' },
+      { name: '02-b.md', text: '# 02: B\n\n**Blocked by:**\n' }
+    ]).tickets
+    expect([none.blockedText, empty.blockedText]).toEqual([undefined, ''])
+  })
+
+  it('a heading "# 01 Title" with no separator drops the number only when it is the file\'s', () => {
+    const { tickets } = parseTickets([
+      { name: '01-add-schema.md', text: '# 01 Add schema\n' },
+      { name: '02-habits.md', text: '# 7 Habits\n' }
+    ])
+    expect(tickets.map((t) => [t.n, t.title])).toEqual([
+      [1, 'Add schema'],
+      [2, '7 Habits']
+    ])
+  })
+
+  it('a title of only invisible characters is no title: that file is skipped and the rest import', () => {
+    const files = [ticket('01', 'Schema'), { name: '02-zw.md', text: '# 02: ​‍⁠\n\n**Blocked by:** None\n' }]
+    expect(parseTickets(files).skipped).toEqual([{ file: '02-zw.md', why: expect.stringMatching(/title/) }])
+    const r = run(files)
+    expect(r.created.map((t) => t.ticket)).toEqual(['f#1'])
+    expect(r.skipped.map((s) => s.file)).toEqual(['02-zw.md'])
+  })
 })
 
 describe('importTickets: blocking edges', () => {
-  const BASE = [ticket('01', 'Add schema'), ticket('02', 'API'), ticket('03', 'OAuth2 login')]
+  const BASE = [ticket('01', 'Add schema'), ticket('02', 'API'), ticket('03', 'OAuth2 login'), ticket('05', 'Tests'), ticket('06', 'Search and filter')]
   /** The tickets the task of a fourth ticket waits for, given its Blocked by text. */
   const blockersOf = (blocked: string) => {
     const r = run([...BASE, ticket('04', 'Export', blocked)])
@@ -100,23 +149,75 @@ describe('importTickets: blocking edges', () => {
     return { deps: t4.deps.map((id) => r.data.tasks.find((t) => t.id === id)!.ticket).sort(), warnings: r.warnings }
   }
 
+  // an item (a line, split at , ; and "and") is a reference only by how it starts: a number, a range or a title
   it.each([
     ['None (can start immediately)', []],
+    ['', []],
     ['01', ['f#1']],
     ['01, 02', ['f#1', 'f#2']],
     ['#1 and #2', ['f#1', 'f#2']],
+    ['Ticket 02: API', ['f#2']],
+    ['issue #2; ticket 3', ['f#2', 'f#3']],
     ['01: Add schema, 02: API', ['f#1', 'f#2']],
     ['\n- 01: Add schema\n- 02: API', ['f#1', 'f#2']],
+    ['"API", (Tests) and [01]', ['f#1', 'f#2', 'f#5']],
     ['01-03', ['f#1', 'f#2', 'f#3']],
+    ['01 – 03', ['f#1', 'f#2', 'f#3']],
+    ['01..03', ['f#1', 'f#2', 'f#3']],
+    ['01 through 03', ['f#1', 'f#2', 'f#3']],
+    ['tickets 1 to 3', ['f#1', 'f#2', 'f#3']],
     ['add SCHEMA', ['f#1']],
-    ['the OAuth2 login work', ['f#3']],
-    // an ordered list's own numbers are no tickets when the item names one; a bare "NN." still is one
+    ['OAuth2 login work', ['f#3']],
+    ['Search and filter', ['f#6']],
+    // numbers and titles later in an item are not edges
+    ['01 (needs the Node 2 upgrade)', ['f#1']],
+    ['03-phase-2-ui.md', ['f#3']],
+    ['02 and the tests it brings', ['f#2']],
+    // "None" counts only when nothing else is named
+    ['None yet; 02 must land first', ['f#2']],
+    // an ordered list's own numbers 1, 2, 3 … are markers; a bare "NN." with its leading zero is a ticket
     ['\n1. 02: API\n2. 03', ['f#2', 'f#3']],
     ['\n1. API\n2. OAuth2 login', ['f#2', 'f#3']],
     ['02. after the API shape is agreed', ['f#2']],
     ['01. needs the data first', ['f#1']]
   ])('%j', (blocked, deps) => {
     expect(blockersOf(blocked)).toEqual({ deps, warnings: [] })
+  })
+
+  it.each([
+    'the OAuth2 login work',
+    'see the API ticket',
+    'no tests needed',
+    'needs the Node 20 upgrade',
+    'after the 2026-03-01 freeze',
+    '1. the database work'
+  ])('%j names no blocker: no edge, and a warning that quotes it', (blocked) => {
+    const r = blockersOf(blocked)
+    expect(r.deps).toEqual([])
+    expect(r.warnings).toHaveLength(1)
+    expect(r.warnings[0]).toMatch(/^04-export\.md: .*no blocker/)
+    expect(r.warnings[0]).toContain(`"${blocked}"`)
+  })
+
+  it('the warning quotes the first 80 characters of a long value', () => {
+    const blocked = `waits on ${'the design team '.repeat(10)}`
+    const [warning] = blockersOf(blocked).warnings
+    expect(warning).toContain(`"${blocked.slice(0, 80)}"`)
+  })
+
+  it('a file with no Blocked by field is a warning, not an edge', () => {
+    const r = run([...BASE, { name: '04-export.md', text: '# 04: Export\n\nNo fields here.\n' }])
+    expect(byTicket(r.data, 4).deps).toEqual([])
+    expect(r.warnings).toEqual([expect.stringMatching(/^04-export\.md: no Blocked by field/)])
+  })
+
+  it('reads a long Blocked by in time: 100 tickets with 60 KB of lines each', () => {
+    const lines = 'x\n'.repeat(30_000)
+    const files = Array.from({ length: 100 }, (_, i) => ticket(String(i + 1).padStart(3, '0'), `Ticket ${i + 1}`, `${i ? '001' : 'None'}\n${lines}`))
+    const start = performance.now()
+    const r = run(files)
+    expect(performance.now() - start).toBeLessThan(2000)
+    expect(byTicket(r.data, 2).deps).toEqual([byTicket(r.data, 1).id])
   })
 
   it('an unknown number and a reference to itself are warnings, not edges', () => {

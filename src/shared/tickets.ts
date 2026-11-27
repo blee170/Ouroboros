@@ -146,7 +146,8 @@ export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[];
     lines.forEach((line, i) => {
       if (i === h) return
       const field = fieldAt(line)
-      const plain = !field && !HEADING.test(line) && !CHECKBOX.test(line)
+      // a list item under an open field is part of it, a bold label in it too (- **01**: Add schema)
+      const plain = (!field || LIST_ITEM.test(line)) && !HEADING.test(line) && !CHECKBOX.test(line)
       if (field && field.kind !== 'other') {
         tailing = false
         close()
@@ -162,9 +163,10 @@ export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[];
         open.held = 0
         open.value.push(line)
       } else {
-        // the lines right under a Blocked by value that it does not take are body, and say a ticket they name
+        // the lines right under a Blocked by value that it does not take are body, and say a ticket they name; so does
+        // a list after a blank line under it, which could as well be the body's
         if (!plain) tailing = false
-        else if (open) tailing = open.blocked && open.value.length > 0 && !open.held
+        else if (open) tailing = open.blocked && open.value.length > 0 && (!open.held || LIST_ITEM.test(line))
         close()
         body.push(line)
         if (tailing) tail.push(line)
@@ -397,6 +399,7 @@ function mentionsIn(line: string, index: TicketIndex, into: Map<number, string>)
  */
 function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; warnings: string[] } {
   if (t.blockedText === undefined) return { blockers: [], warnings: [`${t.file}: no Blocked by field (no edge)`] }
+  if (!t.blockedText) return { blockers: [], warnings: [`${t.file}: empty Blocked by field (no edge)`] }
   const found = new Set<number>()
   const unknown = new Set<string>()
   let self = false
@@ -415,7 +418,7 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
   const warnings: string[] = []
   if (unknown.size) warnings.push(`${t.file}: Blocked by names ${[...unknown].join(', ')}, which ${unknown.size === 1 ? 'is no ticket' : 'are no tickets'} of this set (no edge)`)
   if (self) warnings.push(`${t.file}: Blocked by names the ticket itself (no edge)`)
-  if (!found.size && !unknown.size && !self && t.blockedText && (loose.length || !NONE.test(t.blockedText))) {
+  if (!found.size && !unknown.size && !self && (loose.length || !NONE.test(t.blockedText))) {
     warnings.push(`${t.file}: no blocker recognised in Blocked by "${cleanLine(t.blockedText, 80)}"${loose.length ? `, which mentions ${loose.join(', ')}` : ''} (no edge)`)
   } else if (loose.length) {
     warnings.push(`${t.file}: Blocked by mentions ${loose.join(', ')}, but not as ${loose.length === 1 ? 'a blocker' : 'blockers'} (no edge)`)

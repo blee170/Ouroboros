@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
-import { join } from 'node:path'
+import { readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { cleanLine, isFeatureName } from '@shared/ledger'
 import { formatImport, TICKET_ACTOR, type SkippedFile, type TicketFile, type TicketSetInfo } from '@shared/tickets'
 import { folderOf, type Board } from './board'
@@ -11,14 +11,25 @@ const MAX_FILES = 200
 
 export type TicketReply = { ok: true; text: string } | { ok: false; error: string }
 
-// a symlink's Dirent is no file: a link in a ticket folder is not followed out of it
+// a file link's Dirent is no file, so a linked ticket file is never read (a hard link is a file like any other)
 const isTicketFile = (e: Dirent): boolean => e.isFile() && /\.md$/i.test(e.name)
 
-/** The /to-tickets sets under `<base>/.scratch`: <feature>/issues folders that hold at least one .md file. */
+/** Whether `dir` lies inside `realBase` once every link and junction on its path is resolved. */
+function isInside(dir: string, realBase: string): boolean {
+  const rel = relative(realBase, realpathSync(dir))
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+/**
+ * The /to-tickets sets under `<base>/.scratch`: <feature>/issues folders that hold at least one .md file. A .scratch or
+ * issues folder that is a link (a junction or a symlink) counts only when its real path stays inside `base`.
+ */
 export function findTicketSets(base: string): Array<{ feature: string; dir: string; count: number }> {
   if (!base) return []
   let features: Dirent[]
+  let realBase: string
   try {
+    realBase = realpathSync(base)
     features = readdirSync(join(base, '.scratch'), { withFileTypes: true })
   } catch {
     return []
@@ -28,6 +39,7 @@ export function findTicketSets(base: string): Array<{ feature: string; dir: stri
     if (!f.isDirectory() || !isFeatureName(f.name)) continue
     const dir = join(base, '.scratch', f.name, 'issues')
     try {
+      if (!isInside(dir, realBase)) continue
       const count = readdirSync(dir, { withFileTypes: true }).filter(isTicketFile).length
       if (count) out.push({ feature: f.name, dir, count })
     } catch {

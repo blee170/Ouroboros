@@ -702,14 +702,20 @@ describe('a card whose CLI exited and left its shell open', () => {
       expect(board.nodes.get('qt2')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
     })
 
-    it('more output on the shell (mouse reports) starts the three seconds again', () => {
+    it('more output after the prompt (mouse reports) ends the wait: the card is marked when something has a prompt for it, as before', () => {
       exitedCard('qt3')
       vi.advanceTimersByTime(2000)
       ptys.emit('data', 'qt3', LIVE2[26])
-      vi.advanceTimersByTime(2000)
+      vi.advanceTimersByTime(6000)
       expect(board.nodes.get('qt3')?.data.status).toBe('idle')
-      vi.advanceTimersByTime(1000)
+      expect(sendPrompt(ctx as never, s as never, 'qt3', 'report')).toBe(false)
       expect(board.nodes.get('qt3')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+    })
+
+    it('a live TUI cut by a chunk boundary after a row that looks like the prompt is not marked: only a terminal that ends on the prompt is', () => {
+      misreadCard('qt8')
+      vi.advanceTimersByTime(6000)
+      expect(board.nodes.get('qt8')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
     })
 
     it('a live TUI drawn in between (started again by hand) leaves the card as it was', () => {
@@ -788,6 +794,17 @@ describe('a card whose CLI exited and left its shell open', () => {
       expect(ptys.write).not.toHaveBeenCalled()
       call(IPC.ptyType, 'lf1', 'claude\r')
       expect(ptys.write.mock.calls).toEqual([['lf1', 'claude\r']])
+    })
+
+    it('is written again once a CLI that was missing at launch drew itself (installed, then started by hand)', () => {
+      boardWith([card('lf2', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['lf2'])
+      ptys.emit('data', 'lf2', MISSING_AT_LAUNCH)
+      call(IPC.ptyWrite, 'lf2', PASTE)
+      expect(ptys.write).not.toHaveBeenCalled()
+      ptys.emit('data', 'lf2', TUI_IDLE)
+      expect(call(IPC.ptyAccepts, 'lf2')).toEqual({ ok: true })
+      call(IPC.ptyWrite, 'lf2', PASTE)
+      expect(ptys.write.mock.calls).toEqual([['lf2', PASTE]])
     })
 
     it('a newly registered inbox does not let it into the shell the terminal shows; the TUI drawn again does', () => {
@@ -873,5 +890,13 @@ describe("a starting card's ready words", () => {
     boardWith([card('rd1', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['rd1'])
     ptys.emit('data', 'rd1', FRAME_BY_MOVES)
     expect(board.nodes.get('rd1')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+  })
+
+  it('do not hide the folder-trust question drawn in the same chunk: the card asks, it is not ready', async () => {
+    boardWith([card('rd2', 'claude')], [])
+    expect(await call(IPC.claudeLaunch, { nodeId: 'rd2', cwd: ROOT, shell: 'powershell', cols: 80, rows: 24, kind: 'claude', engine: 'claude', claude: {}, title: 'rd2' })).toEqual({ ok: true })
+    const banner = FRAME_BY_MOVES.slice(0, FRAME_BY_MOVES.indexOf('\r\n'))
+    ptys.emit('data', 'rd2', `PS C:\\work> claude\r\n${banner}\r\nQuick safety check: Is this a project you created or one you trust?\r\n ❯ 1. Yes, I trust this folder\r\n   2. No, exit\r\n`)
+    expect(board.nodes.get('rd2')?.data.statusDetail).toMatch(/^permission: Claude Code asks whether to trust this folder/)
   })
 })

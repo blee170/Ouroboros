@@ -183,6 +183,12 @@ describe('importTickets: blocking edges', () => {
     ['01 (schema), 02 (API)', ['f#1', 'f#2'], null],
     ['[01, 02]', ['f#1', 'f#2'], null],
     ['[the API ticket](./02-api.md)', [], /no blocker recognised .*, which mentions "API"/],
+    // a dash makes a range only between numbers written alike: both zero-padded, or no space around it
+    ['02 - 3 endpoints first', ['f#2'], /mentions 03, but not/],
+    ['1 - 3', ['f#1'], /mentions 03, but not/],
+    ['1-3', ['f#1', 'f#2', 'f#3'], null],
+    ['01 - 03', ['f#1', 'f#2', 'f#3'], null],
+    ['02 to 3', ['f#2', 'f#3'], null],
     // a number that is no ticket of the set stays silent away from an item's start: a date, "Node 20"
     ['01 (needs the Node 20 upgrade)', ['f#1'], null],
     ['01 (after the 2026-03-01 freeze)', ['f#1'], null],

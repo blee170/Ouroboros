@@ -196,12 +196,13 @@ const REF = /(?:(?:tickets?|issues?)\s*#?\s*|#\s*)?(\d{1,6})(?![\p{L}\p{N}])/iuy
 // the rest of a range of them: 01-03, 01 – 03, 01..03, 01 through 03, tickets 1 to 3
 const RANGE = /(\s*)(-|–|—|\.\.|to(?![\p{L}\p{N}])|through(?![\p{L}\p{N}]))(\s*)#?(\d{1,6})(?![\p{L}\p{N}])/iuy
 const PADDED = /^0\d/
+// one more ticket number after a slash: 01/02, #1/#2
+const SLASHED = /\s*\/\s*#?(\d{1,6})(?![\p{L}\p{N}])/y
 // the rest of a ticket's file name after its number: 03-phase-2-ui.md
 const FILE_REST = /[-_]\p{L}[\p{L}\p{N}._-]*/uy
 // digits joined by - . / or :, of which three groups or more are a date, a version or a time, never a ticket
 const NUMBERS = /\d+(?:[-./:]\d+)*/y
-// a slash only between numbers (01/02, #1/#2): in a URL or a path it is no list
-const SEPARATOR = /[,;&+]|(?<=\d\s*)\/(?=\s*#?\d)|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/uy
+const SEPARATOR = /[,;&+]|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/uy
 const SPACE = /\s+/y
 // a line's leading 1. or 3) is a list's marker, in any order, never 01.: a leading zero is how a ticket number is written
 const LIST_MARKER = /^\s*[1-9]\d{0,2}[.)](?=\s|$)/
@@ -257,7 +258,7 @@ function titleAt(s: string, at: number, root: TitleNode): { n: number; end: numb
 
 type Refs = Array<[n: number, raw: string]>
 
-/** The ticket numbers a reference at `at` names (a number, a range of them or a ticket's file name), and where it ends. */
+/** The ticket numbers a reference at `at` names (a number, a range or a slashed list of them, a file name), and where it ends. */
 function numberAt(s: string, at: number, index: TicketIndex): { refs: Refs; end: number } | undefined {
   REF.lastIndex = at
   const m = REF.exec(s)
@@ -279,9 +280,18 @@ function numberAt(s: string, at: number, index: TicketIndex): { refs: Refs; end:
     // ticket's number second is left to the mentions
     if (!index.known.has(b)) return { refs: [[a, m[1]], [b, r[4]]], end: RANGE.lastIndex }
   }
+  const refs: Refs = [[a, m[1]]]
+  // after a ticket's number, more numbers after slashes: 01/02, never 2024/05 or a URL's path
+  while (index.known.has(a)) {
+    SLASHED.lastIndex = end
+    const p = SLASHED.exec(s)
+    if (!p) break
+    refs.push([Number(p[1]), p[1]])
+    end = SLASHED.lastIndex
+  }
   FILE_REST.lastIndex = end
   if (FILE_REST.exec(s)) end = FILE_REST.lastIndex
-  return { refs: [[a, m[1]]], end }
+  return { refs, end }
 }
 
 /**
@@ -398,7 +408,7 @@ function mentionsIn(line: string, index: TicketIndex, into: Map<number, string>)
 }
 
 /**
- * The tickets a ticket's Blocked by names. Each line, split at , ; & / + "and" "or" "then" "및", is an item, and an item
+ * The tickets a ticket's Blocked by names. Each line, split at , ; & + "and" "or" "then" "및", is an item, and an item
  * is a reference only by how it starts. Every other ticket number or title of the set left in the value is said in a
  * warning, unless its ticket is a blocker anyway. One pass over at most BLOCKED_READ_MAX characters, whatever the number
  * of tickets.

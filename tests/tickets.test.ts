@@ -87,7 +87,16 @@ describe('parseTickets', () => {
   it('a list right under a field with an empty line is its value, blank lines between items too; a field, checkbox or heading ends it', () => {
     const { tickets } = parseTickets([{ name: '03-c.md', text: '# 03: C\n\n**Blocked by:**\n- 01: Add schema\n\n- 02: API\n**Status:** ready\nmore status\n\n- [ ] done when\n\n## Notes\nkept' }])
     expect(tickets[0].blockedText).toBe('- 01: Add schema\n\n- 02: API')
-    expect(tickets[0].body).toBe('- [ ] done when\n\n## Notes\nkept')
+    expect(tickets[0].body).toBe('more status\n\n- [ ] done when\n\n## Notes\nkept')
+  })
+
+  it('a field whose own line holds a value ends with that line, unless a list item comes right under it', () => {
+    for (const next of ['API keys come from the env.', '2 endpoints are added here.']) {
+      const { tickets } = parseTickets([{ name: '04-e.md', text: `# 04: E\n\n**Blocked by:** None\n${next}\n\n**Status:** ready\n` }])
+      expect(tickets[0]).toMatchObject({ blockedText: 'None', body: next })
+    }
+    const { tickets } = parseTickets([{ name: '04-e.md', text: '# 04: E\n\n**Blocked by:** 01\n- 02\n- 03\n\nbody line\n' }])
+    expect(tickets[0]).toMatchObject({ blockedText: '01\n- 02\n- 03', body: 'body line' })
   })
 
   it('a field ends at a blank line: the prose after it is body, for Blocked by and Status alike', () => {
@@ -102,7 +111,7 @@ describe('parseTickets', () => {
     ['*Blocked by:* 01', '01'],
     ['Blocked by: 01', '01'],
     ['- blocked by: 01', '01'],
-    ['**Blocked by:** 01\n02: API', '01\n02: API'],
+    ['**Blocked by:** 01\n- 02: API', '01\n- 02: API'],
     ['## Blocked by\n\n- 01\n- 02', '- 01\n- 02'],
     ['### Blocked by:\n01, 02', '01, 02']
   ])('reads the Blocked by field written as %j', (field, value) => {
@@ -183,6 +192,17 @@ describe('importTickets: blocking edges', () => {
     ['01 (schema), 02 (API)', ['f#1', 'f#2'], null],
     ['[01, 02]', ['f#1', 'f#2'], null],
     ['[the API ticket](./02-api.md)', [], /no blocker recognised .*, which mentions "API"/],
+    // a value on the field's line ends with it: a body line right under "None" is body, and says nothing
+    ['None\nAPI keys come from the env.', [], null],
+    ['None\n2 endpoints are added here.', [], null],
+    ['No blockers', [], null],
+    ['Nothing', [], null],
+    ['-', [], null],
+    ['—', [], null],
+    ['없음', [], null],
+    ['N/A', [], null],
+    // a line it does not take is still read for a ticket it names
+    ['01\n02: API', ['f#1'], /^04-export\.md: Blocked by ends before a line that mentions 02, which is read as body \(no edge\)$/],
     // a dash makes a range only between numbers written alike: both zero-padded, or no space around it
     ['02 - 3 endpoints first', ['f#2'], /mentions 03, but not/],
     ['1 - 3', ['f#1'], /mentions 03, but not/],
@@ -275,7 +295,7 @@ describe('importTickets: blocking edges', () => {
 
   it('reads a long Blocked by in time: 100 tickets with 60 KB of lines each', () => {
     const lines = 'x\n'.repeat(30_000)
-    const files = Array.from({ length: 100 }, (_, i) => ticket(String(i + 1).padStart(3, '0'), `Ticket ${i + 1}`, `${i ? '001' : 'None'}\n${lines}`))
+    const files = Array.from({ length: 100 }, (_, i) => ticket(String(i + 1).padStart(3, '0'), `Ticket ${i + 1}`, `\n${i ? '001' : 'None'}\n${lines}`))
     const start = performance.now()
     const r = run(files)
     // 21 s before the rule read items from their start (tickets × lines × titles); about 0.5 s of linear parsing after

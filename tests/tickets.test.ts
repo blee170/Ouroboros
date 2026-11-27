@@ -193,6 +193,7 @@ describe('importTickets: blocking edges', () => {
     ['01 (schema), 02 (API)', ['f#1', 'f#2'], null],
     ['[01, 02]', ['f#1', 'f#2'], null],
     ['[the API ticket](./02-api.md)', [], /no blocker recognised .*, which mentions "API"/],
+    ['02, see [the notes](05-tests.md)', ['f#2'], null],
     // a value on the field's line ends with it: a body line right under "None" is body, and says nothing
     ['None\nAPI keys come from the env.', [], null],
     ['None\n2 endpoints are added here.', [], null],
@@ -223,6 +224,7 @@ describe('importTickets: blocking edges', () => {
     // a number that is no ticket of the set stays silent away from an item's start: a date, "Node 20"
     ['01 (needs the Node 20 upgrade)', ['f#1'], null],
     ['01 (after the 2026-03-01 freeze)', ['f#1'], null],
+    ['2026-03-01 freeze, then 02', ['f#2'], null],
     // shapes that worked before
     ['01 and 02', ['f#1', 'f#2'], null],
     ['Tickets 01, 02 and 03', ['f#1', 'f#2', 'f#3'], null],

@@ -192,6 +192,7 @@ describe('importTickets: blocking edges', () => {
     ['src/api/client.ts must exist', [], /no blocker recognised .*, which mentions "API" \(no edge\)$/],
     ['#1/#2', ['f#1', 'f#2'], null],
     ['01 / 02 / 03', ['f#1', 'f#2', 'f#3'], null],
+    ['01/02a', ['f#1'], null],
     ['since 2024/05', [], /no blocker recognised .*, which mentions 05 \(no edge\)$/],
     ['02, see https://x.com/2024/05/post', ['f#2'], /mentions 05, but not/],
     // brackets after a reference are not split or read: what they mention is said; a link's target is not read at all

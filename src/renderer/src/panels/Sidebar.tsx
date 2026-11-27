@@ -224,6 +224,7 @@ export function Sidebar() {
   const voice = useVoice((said, fromWake) => {
     const next = text.trim() ? `${text.trim()} ${said}` : said
     setText(next)
+    setNotice([]) // the box changed, as when the owner types: the line is the voice's again
     // a wake phrase heard while nobody is looking at the window (a video, a speaker in the room) never sends by itself
     const watched = document.hasFocus() && !document.hidden
     if (autoSend && targets.length && (!fromWake || watched)) setCountdown({ until: Date.now() + VOICE_LIMITS.autoSendMs, text: next })

@@ -2867,19 +2867,21 @@ function checkInterrupt(s: WindowSession, nodeId: string, data: string): void {
 function noteCardOutput(ctx: MainContext, s: WindowSession, nodeId: string, data: string): void {
   const n = s.board.nodes.get(nodeId)
   if (!n || (n.data.kind !== 'claude' && n.data.kind !== 'conductor')) return
-  // any output ends the quiet; it starts again below while the terminal still shows the shell
+  // any output ends the quiet; it starts again below while the terminal still ends on the shell's prompt
   clearTimeout(shellBackTimers.get(nodeId))
   shellBackTimers.delete(nodeId)
   if (n.data.status === 'starting') return void shellWatch.delete(nodeId)
   let w = shellWatch.get(nodeId)
   if (!w) {
-    // a launch that failed showed the shell's prompt while starting, which no watch saw: the card is not read until it
-    // reports (a hook, an inbox), and pty.write refuses it on that alone
-    if (launchFailed.has(nodeId)) return
+    // a launch that failed showed the shell's prompt while starting, which no watch saw: the card is not read, and
+    // pty.write refuses it on that alone, until it reports (a hook, an inbox) or a CLI draws itself (started by hand)
+    if (launchFailed.has(nodeId) && !detectClaudeReady(data)) return
     shellWatch.set(nodeId, (w = newShellWatch()))
   }
   feedShellWatch(w, data)
-  if (!shellIsBack(w) || launchFailed.has(nodeId)) return
+  // only a terminal that ends on the prompt itself: a latch carried from an earlier chunk may be a live TUI cut by a
+  // chunk boundary, and that read is acted on only when something has a prompt for the card
+  if (!w.bare || launchFailed.has(nodeId)) return
   shellBackTimers.set(
     nodeId,
     setTimeout(() => {
@@ -2889,7 +2891,7 @@ function noteCardOutput(ctx: MainContext, s: WindowSession, nodeId: string, data
       // a card starting or answering its CLI's trust question is the launch watch's; ended is a CLI the app knows
       // stopped (the owner's own /exit is not a card that needs them)
       if (!cur || !c || c.data.asleep || c.data.status === 'starting' || c.data.status === 'ended' || trustAsked.has(nodeId)) return
-      if (!ctx.ptys.isAlive(nodeId) || launchFailed.has(nodeId) || !shellIsBack(shellWatch.get(nodeId))) return
+      if (!ctx.ptys.isAlive(nodeId) || launchFailed.has(nodeId) || !shellWatch.get(nodeId)?.bare) return
       shellOnly(cur, nodeId, `quiet: ${nodeId} has shown its shell's own prompt for ${SHELL_BACK_QUIET_MS / 1000} s`, 'marked with no prompt waiting, nothing typed')
     }, SHELL_BACK_QUIET_MS)
   )
@@ -2934,7 +2936,8 @@ export function registerIpc(ctx: MainContext): void {
         clearTimeout(readyTimers.get(nodeId))
         log(`launch: ${nodeId} ${engine} exited at launch: ${exited}`)
         board.setStatus(nodeId, { status: 'needs-you', statusDetail: `failed: ${engine} exited at launch (${exited.slice(0, 160)}). Check the card's options, then Restart it.` })
-      } else if (detectClaudeReady(data)) {
+      } else if (detectClaudeReady(data) && (trustAsked.has(nodeId) || !detectTrustQuestion(out, command))) {
+        // not while the trust question is on screen unanswered: a banner drawn above it has the ready words too
         trustAsked.delete(nodeId)
         board.setStatus(nodeId, { status: 'idle', statusDetail: 'ready' })
       } else if (!trustAsked.has(nodeId) && detectTrustQuestion(out, command)) {
@@ -3071,7 +3074,7 @@ export function registerIpc(ctx: MainContext): void {
     if (typeof nodeId !== 'string') return { ok: false, error: 'no such card' }
     const s = ctx.windows.forNode(nodeId)
     const back = shellIsBack(shellWatch.get(nodeId))
-    if (s && back && !launchFailed.has(nodeId)) shellOnly(s, nodeId, `accepts: ${nodeId} asked about while its terminal shows the shell's own prompt`, 'the composer keeps the text, nothing typed')
+    if (s && back && !launchFailed.has(nodeId)) shellOnly(s, nodeId, `accepts: ${nodeId} asked about while its terminal shows the shell's own prompt`, 'the composer was told, nothing typed')
     if (!back && !(launchFailed.has(nodeId) && !shellWatch.has(nodeId))) return { ok: true }
     return { ok: false, error: failureOf(s?.board.nodes.get(nodeId)?.data.statusDetail) ?? 'Its CLI is not running. Restart the card.' }
   })

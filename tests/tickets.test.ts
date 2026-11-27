@@ -152,6 +152,15 @@ describe('importTickets: blocking edges', () => {
   // every input of the second fix round: an edge only from an unambiguous reference, and no ticket number or title of
   // the set left in the value without an edge or a warning that names it
   it.each<[string | TicketFile, string[], RegExp | null]>([
+    // a line's leading 1. or 1) is a list marker, whatever the order and whatever comes first; 01. is a ticket
+    ['in order\n1. 02: API\n2. 03: OAuth2 login', ['f#2', 'f#3'], null],
+    ['the following:\n1. API\n2. Tests', ['f#2', 'f#5'], null],
+    ['\n1. API\n1. Tests', ['f#2', 'f#5'], null],
+    ['\n1. 02: API\n1. 05: Tests', ['f#2', 'f#5'], null],
+    ['\n1. API\n3. Tests', ['f#2', 'f#5'], null],
+    ['\n1) API\n2) 03', ['f#2', 'f#3'], null],
+    ['1. the database work', [], /^04-export\.md: no blocker recognised in Blocked by "1\. the database work" \(no edge\)$/],
+    ['01. needs the data first', ['f#1'], null],
     // a second reference after & / + or then 및, or after a space only
     ['01 & 02', ['f#1', 'f#2'], null],
     ['01/02', ['f#1', 'f#2'], null],
@@ -227,8 +236,7 @@ describe('importTickets: blocking edges', () => {
     // an ordered list's own numbers 1, 2, 3 … are markers; a bare "NN." with its leading zero is a ticket
     ['\n1. 02: API\n2. 03', ['f#2', 'f#3']],
     ['\n1. API\n2. OAuth2 login', ['f#2', 'f#3']],
-    ['02. after the API shape is agreed', ['f#2']],
-    ['01. needs the data first', ['f#1']]
+    ['02. after the API shape is agreed', ['f#2']]
   ])('%j', (blocked, deps) => {
     expect(blockersOf(blocked)).toEqual({ deps, warnings: [] })
   })
@@ -238,8 +246,7 @@ describe('importTickets: blocking edges', () => {
     'see the API ticket',
     'no tests needed',
     'needs the Node 20 upgrade',
-    'after the 2026-03-01 freeze',
-    '1. the database work'
+    'after the 2026-03-01 freeze'
   ])('%j names no blocker: no edge, and a warning that quotes it', (blocked) => {
     const r = blockersOf(blocked)
     expect(r.deps).toEqual([])

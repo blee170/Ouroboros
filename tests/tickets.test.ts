@@ -187,6 +187,10 @@ describe('importTickets: blocking edges', () => {
     ['01 (needs the Node 2 upgrade)', ['f#1'], /mentions 02, but not/],
     ['02 and the tests it brings', ['f#2'], /mentions "Tests", but not/],
     ['01 02 must land first', ['f#1'], /mentions 02, but not/],
+    // a slash splits only between numbers: a URL or a path is no list
+    ['the fix in https://github.com/org/repo/pull/5', [], /no blocker recognised .*, which mentions 05 \(no edge\)$/],
+    ['src/api/client.ts must exist', [], /no blocker recognised .*, which mentions "API" \(no edge\)$/],
+    ['#1/#2', ['f#1', 'f#2'], null],
     // brackets after a reference are not split or read: what they mention is said; a link's target is not read at all
     ['01 (schema and API)', ['f#1'], /mentions "API", but not as a blocker/],
     ['01 (until the schema, API and tests land)', ['f#1'], /mentions "API", "Tests", but not as blockers/],

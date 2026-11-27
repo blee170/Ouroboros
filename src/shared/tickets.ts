@@ -197,7 +197,7 @@ const REF = /(?:(?:tickets?|issues?)\s*#?\s*|#\s*)?(\d{1,6})(?![\p{L}\p{N}])/iuy
 const RANGE = /(\s*)(-|–|—|\.\.|to(?![\p{L}\p{N}])|through(?![\p{L}\p{N}]))(\s*)#?(\d{1,6})(?![\p{L}\p{N}])/iuy
 const PADDED = /^0\d/
 // one more ticket number after a slash: 01/02, #1/#2
-const SLASHED = /\s*\/\s*#?(\d{1,6})(?![\p{L}\p{N}])/y
+const SLASHED = /\s*\/\s*#?(\d{1,6})(?![\p{L}\p{N}])/uy
 // the rest of a ticket's file name after its number: 03-phase-2-ui.md
 const FILE_REST = /[-_]\p{L}[\p{L}\p{N}._-]*/uy
 // digits joined by - . / or :, of which three groups or more are a date, a version or a time, never a ticket

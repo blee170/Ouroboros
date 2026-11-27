@@ -3065,12 +3065,14 @@ export function registerIpc(ctx: MainContext): void {
     if (typeof nodeId === 'string') ownerWords.untracked(nodeId)
     void ptys.write(nodeId, data)
   })
-  // the left composer asks before it types (pty.write answers nothing): a refused card gets nothing, the text stays in the box
+  // the left composer asks before it types (pty.write answers nothing): a refused card gets nothing, the text stays in
+  // the box. It refuses what pty.write refuses and no more: a CLI started again by hand takes text before it reports
   ipcMain.handle(IPC.ptyAccepts, (_e, nodeId: unknown): AcceptsAnswer => {
     if (typeof nodeId !== 'string') return { ok: false, error: 'no such card' }
     const s = ctx.windows.forNode(nodeId)
-    if (s && !launchFailed.has(nodeId) && shellIsBack(shellWatch.get(nodeId))) shellOnly(s, nodeId, `accepts: ${nodeId} asked about while its terminal shows the shell's own prompt`, 'the composer keeps the text, nothing typed')
-    if (!launchFailed.has(nodeId)) return { ok: true }
+    const back = shellIsBack(shellWatch.get(nodeId))
+    if (s && back && !launchFailed.has(nodeId)) shellOnly(s, nodeId, `accepts: ${nodeId} asked about while its terminal shows the shell's own prompt`, 'the composer keeps the text, nothing typed')
+    if (!back && !(launchFailed.has(nodeId) && !shellWatch.has(nodeId))) return { ok: true }
     return { ok: false, error: failureOf(s?.board.nodes.get(nodeId)?.data.statusDetail) ?? 'Its CLI is not running. Restart the card.' }
   })
   // the owner's keys on a card's terminal: written the same way, and read for the line they type (their own words)

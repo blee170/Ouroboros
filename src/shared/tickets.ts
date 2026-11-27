@@ -167,12 +167,20 @@ const BLOCKED_READ_MAX = 2000
 const NONE = /^[\s"'`“”‘’([*_+•-]*(?:none|n\/a)\b/i
 // what may come before an item's reference: space, a bullet, quotes, brackets, emphasis
 const LEAD = /[\s"'`“”‘’«»()[\]{}<>*_+•·-]*/y
-// a ticket number at an item's start, after #, "ticket" or "issue" or not, or a range of them: 01, #1, Ticket 02, 01-03, 01 through 03, tickets 1 to 3
-const REF = /(?:(?:tickets?|issues?)\s*#?\s*|#\s*)?(\d{1,6})(?:\s*(?:-|–|—|\.\.|to\b|through\b)\s*#?(\d{1,6}))?(?![\p{L}\p{N}])/iuy
-const SEPARATOR = /[,;]|(?<![\p{L}\p{N}])and(?![\p{L}\p{N}])/giu
+// a ticket number at an item's start, after #, "ticket" or "issue" or not: 01, #1, Ticket 02
+const REF = /(?:(?:tickets?|issues?)\s*#?\s*|#\s*)?(\d{1,6})(?![\p{L}\p{N}])/iuy
+// the rest of a range of them: 01-03, 01..03, 01 through 03, tickets 1 to 3
+const RANGE = /\s*(?:-|–|—|\.\.|to(?![\p{L}\p{N}])|through(?![\p{L}\p{N}]))\s*#?(\d{1,6})(?![\p{L}\p{N}])/iuy
+// the rest of a ticket's file name after its number: 03-phase-2-ui.md
+const FILE_REST = /[-_]\p{L}[\p{L}\p{N}._-]*/uy
+// digits joined by - . / or :, of which three groups or more are a date, a version or a time, never a ticket
+const NUMBERS = /\d+(?:[-./:]\d+)*/y
+const SEPARATOR = /[,;&/+]|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/uy
+const SPACE = /\s+/y
 // 1. 2. 3. as markers, never 01.: a leading zero is how a ticket number is written
 const LIST_MARKER = /^\s*([1-9]\d{0,2})[.)]\s+/
 const BOUNDARY = /^(?![\p{L}\p{N}])/u
+const WORD = /[\p{L}\p{N}]/u
 
 interface TitleNode {
   next: Map<string, TitleNode>
@@ -184,6 +192,8 @@ interface TicketIndex {
   known: ReadonlySet<number>
   numbers: readonly number[]
   titles: TitleNode
+  /** each ticket's title as written, to name it in a warning */
+  names: ReadonlyMap<number, string>
 }
 
 function indexTickets(tickets: readonly Ticket[]): TicketIndex {
@@ -200,7 +210,7 @@ function indexTickets(tickets: readonly Ticket[]): TicketIndex {
     node.n ??= t.n
   }
   const known = new Set(tickets.map((t) => t.n))
-  return { known, numbers: [...known].sort((a, b) => a - b), titles }
+  return { known, numbers: [...known].sort((a, b) => a - b), titles, names: new Map(tickets.map((t) => [t.n, cleanLine(t.title, 80)])) }
 }
 
 /** The longest title `s` starts with at `at` that no letter or digit follows: one walk down the trie. */
@@ -217,10 +227,128 @@ function titleAt(s: string, at: number, root: TitleNode): { n: number; end: numb
   return found
 }
 
+type Refs = Array<[n: number, raw: string]>
+
+/** The ticket numbers a reference at `at` names (a number, a range of them or a ticket's file name), and where it ends. */
+function numberAt(s: string, at: number, index: TicketIndex): { refs: Refs; end: number } | undefined {
+  REF.lastIndex = at
+  const m = REF.exec(s)
+  if (!m) return undefined
+  let end = REF.lastIndex
+  NUMBERS.lastIndex = end - m[1].length
+  if (NUMBERS.exec(s)![0].split(/[-./:]/).length > 2) return undefined
+  const a = Number(m[1])
+  RANGE.lastIndex = end
+  const r = RANGE.exec(s)
+  if (r) {
+    const b = Number(r[1])
+    if (index.known.has(a) && index.known.has(b)) {
+      const [lo, hi] = a < b ? [a, b] : [b, a]
+      return { refs: index.numbers.filter((n) => n >= lo && n <= hi).map((n) => [n, String(n)]), end: RANGE.lastIndex }
+    }
+    // not a range between two tickets: the first number is the reference, an unknown second one is still said, and a
+    // ticket's number second is left to the mentions
+    if (!index.known.has(b)) return { refs: [[a, m[1]], [b, r[1]]], end: RANGE.lastIndex }
+  }
+  FILE_REST.lastIndex = end
+  if (FILE_REST.exec(s)) end = FILE_REST.lastIndex
+  return { refs: [[a, m[1]]], end }
+}
+
+/** Where the item after `from` starts (-1: none), and whether a letter or digit comes before that. */
+function itemAfter(s: string, from: number): { next: number; words: boolean } {
+  let words = false
+  for (let i = from; i < s.length; i++) {
+    SEPARATOR.lastIndex = i
+    if (SEPARATOR.test(s)) return { next: SEPARATOR.lastIndex, words }
+    words ||= WORD.test(s[i])
+  }
+  return { next: -1, words }
+}
+
 /**
- * The tickets a ticket's Blocked by names. Each line, split at , ; and "and", is an item, and an item is a reference only
- * by how it starts: a ticket number or a range of them, else another ticket's whole title. What follows in the item is
- * prose. One pass over at most BLOCKED_READ_MAX characters, whatever the number of tickets.
+ * Each item of a line refers the reference it starts with: a ticket number, a range or a file name of one, else a
+ * ticket's whole title. Numbers right after a number with only spaces between count too, when nothing else follows
+ * them in the item (01 02, never 01 2 endpoints). Returns the line with what was taken blanked out.
+ */
+function readItems(line: string, index: TicketIndex, refer: (n: number, raw: string) => void): string {
+  const taken: Array<[number, number]> = []
+  for (let start = 0; start >= 0 && start < line.length; ) {
+    LEAD.lastIndex = start
+    LEAD.exec(line)
+    const at = LEAD.lastIndex
+    let end = at
+    const first = numberAt(line, at, index)
+    if (first) {
+      const refs = [...first.refs]
+      end = first.end
+      const chain: Refs = []
+      let chainEnd = end
+      for (;;) {
+        SPACE.lastIndex = chainEnd
+        const next = SPACE.test(line) ? numberAt(line, SPACE.lastIndex, index) : undefined
+        if (!next) break
+        chain.push(...next.refs)
+        chainEnd = next.end
+      }
+      if (chain.length && !itemAfter(line, chainEnd).words) {
+        refs.push(...chain)
+        end = chainEnd
+      }
+      for (const [n, raw] of refs) refer(n, raw)
+    } else {
+      const title = titleAt(line, at, index.titles)
+      if (title) {
+        refer(title.n, '')
+        end = title.end
+      }
+    }
+    if (end > at) taken.push([at, end])
+    start = itemAfter(line, end).next
+  }
+  let rest = ''
+  let from = 0
+  for (const [a, b] of taken) {
+    rest += line.slice(from, a) + ' '.repeat(b - a)
+    from = b
+  }
+  return rest + line.slice(from)
+}
+
+/** Each ticket a line mentions by its number or its title, into `into` (ticket → how to name it). */
+function mentionsIn(line: string, index: TicketIndex, into: Map<number, string>): void {
+  for (let i = 0; i < line.length; ) {
+    if (i && WORD.test(line[i - 1])) {
+      i++
+      continue
+    }
+    const title = titleAt(line, i, index.titles)
+    if (title) {
+      if (!into.has(title.n)) into.set(title.n, `"${index.names.get(title.n)}"`)
+      i = title.end
+      continue
+    }
+    NUMBERS.lastIndex = i
+    const m = NUMBERS.exec(line)
+    if (!m) {
+      i++
+      continue
+    }
+    i = NUMBERS.lastIndex
+    const groups = m[0].split(/[-./:]/)
+    if (groups.length <= 2 && !WORD.test(line[i] ?? '')) {
+      for (const n of groups.map(Number)) if (index.known.has(n) && !into.has(n)) into.set(n, pad(n))
+    }
+    FILE_REST.lastIndex = i
+    if (groups.length === 1 && FILE_REST.exec(line)) i = FILE_REST.lastIndex
+  }
+}
+
+/**
+ * The tickets a ticket's Blocked by names. Each line, split at , ; & / + "and" "or" "then" "및", is an item, and an item
+ * is a reference only by how it starts. Every other ticket number or title of the set left in the value is said in a
+ * warning, unless its ticket is a blocker anyway. One pass over at most BLOCKED_READ_MAX characters, whatever the number
+ * of tickets.
  */
 function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; warnings: string[] } {
   if (t.blockedText === undefined) return { blockers: [], warnings: [`${t.file}: no Blocked by field (no edge)`] }
@@ -236,44 +364,16 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
   // every line an ordered list item numbered 1, 2, 3 …: those numbers are the list's, not tickets
   const markers = lines.map((l) => LIST_MARKER.exec(l))
   const listed = markers.every((m, i) => m && Number(m[1]) === i + 1)
-  lines.forEach((full, i) => {
-    const line = listed ? full.slice(markers[i]![0].length) : full
-    for (let at = 0; at < line.length; ) {
-      LEAD.lastIndex = at
-      LEAD.exec(line)
-      at = LEAD.lastIndex
-      REF.lastIndex = at
-      const ref = REF.exec(line)
-      let end = at
-      if (ref) {
-        end = REF.lastIndex
-        const a = Number(ref[1])
-        const b = ref[2] === undefined ? NaN : Number(ref[2])
-        if (index.known.has(a) && index.known.has(b)) {
-          const [lo, hi] = a < b ? [a, b] : [b, a]
-          for (const n of index.numbers) if (n >= lo && n <= hi) refer(n, String(n))
-        } else {
-          // not a range between two tickets: the first number is the reference, an unknown second one is still said
-          refer(a, ref[1])
-          if (ref[2] !== undefined && !index.known.has(b)) unknown.add(ref[2])
-        }
-      } else {
-        const title = titleAt(line, at, index.titles)
-        if (title) {
-          refer(title.n, '')
-          end = title.end
-        }
-      }
-      SEPARATOR.lastIndex = end
-      if (!SEPARATOR.exec(line)) break
-      at = SEPARATOR.lastIndex
-    }
-  })
+  const mentioned = new Map<number, string>()
+  lines.forEach((full, i) => mentionsIn(readItems(listed ? full.slice(markers[i]![0].length) : full, index, refer), index, mentioned))
+  const loose = [...mentioned].filter(([n]) => !found.has(n)).map(([, name]) => name)
   const warnings: string[] = []
   if (unknown.size) warnings.push(`${t.file}: Blocked by names ${[...unknown].join(', ')}, which ${unknown.size === 1 ? 'is no ticket' : 'are no tickets'} of this set (no edge)`)
   if (self) warnings.push(`${t.file}: Blocked by names the ticket itself (no edge)`)
-  if (!found.size && !unknown.size && !self && t.blockedText && !NONE.test(t.blockedText)) {
-    warnings.push(`${t.file}: no blocker recognised in Blocked by "${cleanLine(t.blockedText, 80)}" (no edge)`)
+  if (!found.size && !unknown.size && !self && t.blockedText && (loose.length || !NONE.test(t.blockedText))) {
+    warnings.push(`${t.file}: no blocker recognised in Blocked by "${cleanLine(t.blockedText, 80)}"${loose.length ? `, which mentions ${loose.join(', ')}` : ''} (no edge)`)
+  } else if (loose.length) {
+    warnings.push(`${t.file}: Blocked by mentions ${loose.join(', ')}, but not as ${loose.length === 1 ? 'a blocker' : 'blockers'} (no edge)`)
   }
   return { blockers: [...found].sort((a, b) => a - b), warnings }
 }

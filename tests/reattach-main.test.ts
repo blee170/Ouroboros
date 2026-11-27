@@ -728,3 +728,14 @@ describe('a card whose CLI exited and left its shell open', () => {
     })
   })
 })
+
+describe("a starting card's ready words", () => {
+  /** a recorded first frame (Claude Code 2.1.332; the same chunk is in shell-back.test.ts) drawn with cursor-forward moves where the spaces are */
+  const FRAME_BY_MOVES = "\u001b[38;2;215;119;87m ▐\u001b[48;2;0;0;0m▛███▛█\u001b[m\u001b[1m\u001b[3CClaude\u001b[1CCode\u001b[38;2;153;153;153m\u001b[22m\u001b[1Cv2.1.332\u001b[38;2;215;119;87m\r\n▝▜\u001b[48;2;0;0;0m█████\u001b[49m█▀\u001b[38;2;153;153;153m\u001b[2CHaiku\u001b[1C5.5\u001b[1C·\u001b[1CClaude\u001b[1CUltra\u001b[38;2;215;119;87m\r\n ▝▝\u001b[3C▝▝\u001b[38;2;153;153;153m\u001b[3C~\\Ouroboros\\.claude\\worktrees\\serene-mirzakhani-3e232b\u001b[38;2;136;136;136m\u001b[9;1H────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[m\r\n❯ \u001b[2mTry\u001b[1C\"how\u001b[1Cdoes\u001b[1C<filepath>\u001b[1Cwork?\"\u001b[38;2;136;136;136m\u001b[22m\r\n────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[38;2;255;193;7m\u001b[12;3H⏵⏵\u001b[1Cauto\u001b[1Cmode\u001b[1Con \u001b[38;2;153;153;153m(shift+tab\u001b[1Cto\u001b[1Ccycle)\u001b[1C·\u001b[1C←\u001b[1Cfor\u001b[1Cagents\u001b[27C◐\u001b[1Cmedium\u001b[1C·\u001b[1C/effort\u001b[10;3H\u001b[?25h"
+
+  it('are read when the TUI draws the blanks between them as cursor moves: the card is ready', () => {
+    boardWith([card('rd1', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['rd1'])
+    ptys.emit('data', 'rd1', FRAME_BY_MOVES)
+    expect(board.nodes.get('rd1')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+  })
+})

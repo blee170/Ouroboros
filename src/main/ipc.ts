@@ -3547,7 +3547,8 @@ export function registerIpc(ctx: MainContext): void {
   // no caller card: the tasks are the tickets', since the owner pressed the button but a model wrote the text
   ipcMain.handle(IPC.tasksImportTickets, (e, feature: unknown, cardId: unknown) => {
     const s = sessionOf(e)
-    if (!s || typeof feature !== 'string') return { ok: false, error: 'no window' }
+    if (!s) return { ok: false, error: 'no window' }
+    if (typeof feature !== 'string') return { ok: false, error: 'feature is the name of a ticket set (a folder under .scratch), as text' }
     return s.api.ticketsImport({ feature, agent_id: typeof cardId === 'string' && cardId ? cardId : undefined }, undefined)
   })
   // Ctrl+V in a terminal card: xterm would send ^V to the CLI and no DOM paste event would fire, so the

@@ -81,6 +81,29 @@ describe('listSkillsIn', () => {
     expect(listSkillsIn({ configDir, cwd: '' }).find((s) => s.name === 'mattpocock-skills:to-tickets')?.description).toBe('Break a plan into tickets')
   })
 
+  it('a manifest path that is a file costs only that entry, not the plugins after it', () => {
+    const configDir = tmp()
+    const base = tmp()
+    const first = join(base, 'first', '1.0.0')
+    file(join(first, '.claude-plugin', 'plugin.json'), JSON.stringify({ skills: ['./README.md', './more'] }))
+    file(join(first, 'README.md'), '# not a folder')
+    file(join(first, 'more', 'delta', 'SKILL.md'), '---\nname: delta\n---\n')
+    const second = join(base, 'second', '1.0.0')
+    file(join(second, 'skills', 'eps', 'SKILL.md'), '---\nname: eps\n---\n')
+    file(join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'first@x': [{ installPath: first }], 'second@x': [{ installPath: second }] } }))
+    const names = listSkillsIn({ configDir, cwd: '' })
+      .filter((s) => s.source === 'plugin')
+      .map((s) => s.name)
+    expect(names).toEqual(['first:delta', 'second:eps'])
+  })
+
+  it('a skills or commands path that is a file is passed over, not thrown', () => {
+    const configDir = tmp()
+    file(join(configDir, 'skills'), 'a file, not the skills folder')
+    file(join(configDir, 'commands'), 'a file, not the commands folder')
+    expect(listSkillsIn({ configDir, cwd: '' }).every((s) => s.source === 'builtin')).toBe(true)
+  })
+
   it('copes with an empty config dir and no cwd', () => {
     const list = listSkillsIn({ configDir: tmp(), cwd: '' })
     expect(list.every((s) => s.source === 'builtin')).toBe(true)

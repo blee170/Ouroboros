@@ -142,12 +142,58 @@ describe('parseTickets', () => {
 
 describe('importTickets: blocking edges', () => {
   const BASE = [ticket('01', 'Add schema'), ticket('02', 'API'), ticket('03', 'OAuth2 login'), ticket('05', 'Tests'), ticket('06', 'Search and filter')]
-  /** The tickets the task of a fourth ticket waits for, given its Blocked by text. */
-  const blockersOf = (blocked: string) => {
-    const r = run([...BASE, ticket('04', 'Export', blocked)])
+  /** The tickets the task of a fourth ticket waits for, given its file or its Blocked by text. */
+  const blockersOf = (blocked: string | TicketFile) => {
+    const r = run([...BASE, typeof blocked === 'string' ? ticket('04', 'Export', blocked) : blocked])
     const t4 = byTicket(r.data, 4)
     return { deps: t4.deps.map((id) => r.data.tasks.find((t) => t.id === id)!.ticket).sort(), warnings: r.warnings }
   }
+
+  // every input of the second fix round: an edge only from an unambiguous reference, and no ticket number or title of
+  // the set left in the value without an edge or a warning that names it
+  it.each<[string | TicketFile, string[], RegExp | null]>([
+    // a second reference after & / + or then 및, or after a space only
+    ['01 & 02', ['f#1', 'f#2'], null],
+    ['01/02', ['f#1', 'f#2'], null],
+    ['01 + 02', ['f#1', 'f#2'], null],
+    ['01 or 02', ['f#1', 'f#2'], null],
+    ['01 then 02', ['f#1', 'f#2'], null],
+    ['01 02', ['f#1', 'f#2'], null],
+    ['01 및 02', ['f#1', 'f#2'], null],
+    ['Ticket #1 & Ticket #2', ['f#1', 'f#2'], null],
+    // a ticket number or title away from an item's start is no edge, and the warning names it
+    ['Both 01 and 02', ['f#2'], /^04-export\.md: Blocked by mentions 01, but not as a blocker/],
+    ['티켓 01, 02 이후', ['f#2'], /mentions 01, but not/],
+    ['Blocked by 01 and 02', ['f#2'], /mentions 01, but not/],
+    ['01 (needs the Node 2 upgrade)', ['f#1'], /mentions 02, but not/],
+    ['02 and the tests it brings', ['f#2'], /mentions "Tests", but not/],
+    ['01 02 must land first', ['f#1'], /mentions 02, but not/],
+    // a number that is no ticket of the set stays silent away from an item's start: a date, "Node 20"
+    ['01 (needs the Node 20 upgrade)', ['f#1'], null],
+    ['01 (after the 2026-03-01 freeze)', ['f#1'], null],
+    // shapes that worked before
+    ['01 and 02', ['f#1', 'f#2'], null],
+    ['Tickets 01, 02 and 03', ['f#1', 'f#2', 'f#3'], null],
+    ['01, 02, and 03', ['f#1', 'f#2', 'f#3'], null],
+    ['\n- 01: Add schema\n- 02: API', ['f#1', 'f#2'], null],
+    ['#1', ['f#1'], null],
+    ['#01, #02', ['f#1', 'f#2'], null],
+    ['"API"', ['f#2'], null],
+    ['`API`', ['f#2'], null],
+    ['**API**', ['f#2'], null],
+    ['API: the endpoints first', ['f#2'], null],
+    ['API.', ['f#2'], null],
+    ['01, 02 완료 후 시작', ['f#1', 'f#2'], null],
+    ['[01](01-add-schema.md)', ['f#1'], null],
+    ['01-add-schema.md, 02-api.md', ['f#1', 'f#2'], null]
+  ])('%j', (blocked, deps, warning) => {
+    const r = blockersOf(blocked)
+    expect(r.deps).toEqual(deps)
+    if (warning) {
+      expect(r.warnings).toHaveLength(1)
+      expect(r.warnings[0]).toMatch(warning)
+    } else expect(r.warnings).toEqual([])
+  })
 
   // an item (a line, split at , ; and "and") is a reference only by how it starts: a number, a range or a title
   it.each([
@@ -159,7 +205,6 @@ describe('importTickets: blocking edges', () => {
     ['Ticket 02: API', ['f#2']],
     ['issue #2; ticket 3', ['f#2', 'f#3']],
     ['01: Add schema, 02: API', ['f#1', 'f#2']],
-    ['\n- 01: Add schema\n- 02: API', ['f#1', 'f#2']],
     ['"API", (Tests) and [01]', ['f#1', 'f#2', 'f#5']],
     ['01-03', ['f#1', 'f#2', 'f#3']],
     ['01 – 03', ['f#1', 'f#2', 'f#3']],
@@ -169,10 +214,8 @@ describe('importTickets: blocking edges', () => {
     ['add SCHEMA', ['f#1']],
     ['OAuth2 login work', ['f#3']],
     ['Search and filter', ['f#6']],
-    // numbers and titles later in an item are not edges
-    ['01 (needs the Node 2 upgrade)', ['f#1']],
+    // a ticket's file name is one reference
     ['03-phase-2-ui.md', ['f#3']],
-    ['02 and the tests it brings', ['f#2']],
     // "None" counts only when nothing else is named
     ['None yet; 02 must land first', ['f#2']],
     // an ordered list's own numbers 1, 2, 3 … are markers; a bare "NN." with its leading zero is a ticket

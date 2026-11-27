@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // registerIpc's handlers are closures: the electron mock keeps each one by channel, and the tests call them as the page would
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
@@ -671,6 +671,84 @@ describe('a card whose CLI exited and left its shell open', () => {
     expect(sendPrompt(ctx as never, s as never, 'sh6', 'dir')).toBe(true)
     await settle(200)
     expect(typed()).toContain('dir')
+  })
+
+  describe('three quiet seconds on its shell, with no prompt for it (the card says so by itself)', () => {
+    const changes: Array<{ nodeId: string; status: string }> = []
+    const onStatus = (p: { nodeId: string; status: string }): void => void changes.push(p)
+    const changesOf = (id: string): string[] => changes.filter((c) => c.nodeId === id).map((c) => c.status)
+    beforeEach(() => {
+      changes.length = 0
+      board.on('status', onStatus)
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      board.off('status', onStatus)
+      vi.useRealTimers()
+    })
+
+    it('marks the card and types nothing', () => {
+      exitedCard('qt1')
+      vi.advanceTimersByTime(3000)
+      expect(board.nodes.get('qt1')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+      expect(ptys.write).not.toHaveBeenCalled()
+    })
+
+    it('not after 2.9 s', () => {
+      exitedCard('qt2')
+      vi.advanceTimersByTime(2900)
+      expect(board.nodes.get('qt2')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+
+    it('more output on the shell (mouse reports) starts the three seconds again', () => {
+      exitedCard('qt3')
+      vi.advanceTimersByTime(2000)
+      ptys.emit('data', 'qt3', LIVE2[26])
+      vi.advanceTimersByTime(2000)
+      expect(board.nodes.get('qt3')?.data.status).toBe('idle')
+      vi.advanceTimersByTime(1000)
+      expect(board.nodes.get('qt3')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+    })
+
+    it('a live TUI drawn in between (started again by hand) leaves the card as it was', () => {
+      exitedCard('qt4')
+      vi.advanceTimersByTime(2000)
+      ptys.emit('data', 'qt4', TUI_IDLE)
+      vi.advanceTimersByTime(6000)
+      expect(board.nodes.get('qt4')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+
+    it("an ended card stays ended: the owner's own /exit is not a card that needs them", () => {
+      boardWith([card('qt5', 'claude', { status: 'idle', statusDetail: 'ready' })], ['qt5'])
+      ptys.emit('data', 'qt5', TUI_IDLE)
+      for (const chunk of EXIT_NO_NEWLINE) ptys.emit('data', 'qt5', chunk)
+      vi.advanceTimersByTime(1000)
+      routeHook(ctx as never, 'qt5', { hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' })
+      vi.advanceTimersByTime(3000)
+      expect(board.nodes.get('qt5')?.data).toMatchObject({ status: 'ended', statusDetail: 'session ended' })
+    })
+
+    it('a card already marked is not marked again (one status change, one log line)', () => {
+      exitedCard('qt6')
+      expect(sendPrompt(ctx as never, s as never, 'qt6', 'report')).toBe(false)
+      vi.advanceTimersByTime(3000)
+      ptys.emit('data', 'qt6', LIVE2[26])
+      vi.advanceTimersByTime(3000)
+      expect(changesOf('qt6')).toEqual(['needs-you'])
+      expect(logged('qt6').filter((l) => l.includes('nothing typed'))).toHaveLength(1)
+    })
+
+    it('"No, exit" at the folder-trust question keeps its own message: the launch watch owns that card', async () => {
+      boardWith([card('qt7', 'claude')], [])
+      vi.useRealTimers() // the launch waits on the spawn queue's real gap
+      expect(await call(IPC.claudeLaunch, { nodeId: 'qt7', cwd: ROOT, shell: 'powershell', cols: 80, rows: 24, kind: 'claude', engine: 'claude', claude: {}, title: 'qt7' })).toEqual({ ok: true })
+      vi.useFakeTimers()
+      ptys.emit('data', 'qt7', 'PS C:\\work> claude\r\nQuick safety check: Is this a project you created or one you trust?\r\n ❯ 1. Yes, I trust this folder\r\n   2. No, exit\r\n')
+      expect(board.nodes.get('qt7')?.data.statusDetail).toMatch(/^permission: Claude Code asks whether to trust this folder/)
+      ptys.emit('data', 'qt7', '\r\nPS C:\\work> ')
+      vi.advanceTimersByTime(7000)
+      expect(board.nodes.get('qt7')?.data.statusDetail).toBe('failed: claude exited at launch (the folder was not trusted). Restart the card and trust it ("Yes, I trust this folder").')
+    })
   })
 
   describe('text the app writes into its terminal (the composer, voice, the Changes panel, the chat view)', () => {

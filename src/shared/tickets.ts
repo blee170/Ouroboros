@@ -177,8 +177,8 @@ const FILE_REST = /[-_]\p{L}[\p{L}\p{N}._-]*/uy
 const NUMBERS = /\d+(?:[-./:]\d+)*/y
 const SEPARATOR = /[,;&/+]|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/uy
 const SPACE = /\s+/y
-// 1. 2. 3. as markers, never 01.: a leading zero is how a ticket number is written
-const LIST_MARKER = /^\s*([1-9]\d{0,2})[.)]\s+/
+// a line's leading 1. or 3) is a list's marker, in any order, never 01.: a leading zero is how a ticket number is written
+const LIST_MARKER = /^\s*[1-9]\d{0,2}[.)](?=\s|$)/
 // a markdown link's target, which is not read: [01](01-add-schema.md)
 const LINK_TARGET = /\]\([^)\n]*\)/g
 const BOUNDARY = /^(?![\p{L}\p{N}])/u
@@ -376,12 +376,8 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
     .toLowerCase()
     .replace(LINK_TARGET, (m) => `]${' '.repeat(m.length - 1)}`)
     .split('\n')
-    .filter((l) => l.trim())
-  // every line an ordered list item numbered 1, 2, 3 …: those numbers are the list's, not tickets
-  const markers = lines.map((l) => LIST_MARKER.exec(l))
-  const listed = markers.every((m, i) => m && Number(m[1]) === i + 1)
   const mentioned = new Map<number, string>()
-  lines.forEach((full, i) => mentionsIn(readItems(listed ? full.slice(markers[i]![0].length) : full, index, refer), index, mentioned))
+  for (const line of lines) mentionsIn(readItems(line.replace(LIST_MARKER, (m) => ' '.repeat(m.length)), index, refer), index, mentioned)
   const loose = [...mentioned].filter(([n]) => !found.has(n)).map(([, name]) => name)
   const warnings: string[] = []
   if (unknown.size) warnings.push(`${t.file}: Blocked by names ${[...unknown].join(', ')}, which ${unknown.size === 1 ? 'is no ticket' : 'are no tickets'} of this set (no edge)`)

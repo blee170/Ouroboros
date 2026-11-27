@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHAT_LIMITS, CHAT_VIEW_PROMPT, applyChatEvents, cardView, chatCapable, cleanChatText, composerBlock, confirmPending, normalizeCardView, parseChatLines, pendingTool, splitReply, toolLabel, toolSummary, userText, type ChatItem } from '../src/shared/chat'
+import { CHAT_LIMITS, CHAT_VIEW_PROMPT, applyChatEvents, cardView, chatCapable, cleanChatText, composerBlock, composerNotice, confirmPending, normalizeCardView, parseChatLines, pendingTool, splitReply, toolLabel, toolSummary, userText, type ChatItem } from '../src/shared/chat'
 import { MERMAID_LOCKED, cssLoadsNothing, localRef, plainMermaid, remoteFileUrl } from '../src/shared/visuals'
 import { readChat } from '../src/main/chat-transcript'
 
@@ -182,6 +182,22 @@ describe('the composer', () => {
     const long = 'word '.repeat(40_000)
     const [shown] = parseChatLines(user('L', long))
     expect(confirmPending([{ text: long, at }], [shown as ChatItem], none).left).toEqual([])
+  })
+})
+
+describe("the left composer after main's answers", () => {
+  const GONE = 'Claude Code is no longer running in this card (only its shell is). Restart the card.'
+  it('every card refused: the box keeps its text and files, and says why, one line per card', () => {
+    expect(composerNotice([{ title: 'chief', answer: { ok: false, error: GONE } }, { title: 'w1', answer: { ok: false, error: 'Its CLI is not running. Restart the card.' } }])).toEqual({
+      keep: true,
+      notice: [`Not sent. chief: ${GONE}`, 'Not sent. w1: Its CLI is not running. Restart the card.']
+    })
+  })
+  it('some refused: the box clears as after any send, and names the cards that did not get it', () => {
+    expect(composerNotice([{ title: 'chief', answer: { ok: true } }, { title: 'w1', answer: { ok: false, error: GONE } }])).toEqual({ keep: false, notice: [`Not sent to w1: ${GONE}`] })
+  })
+  it('none refused: no notice', () => {
+    expect(composerNotice([{ title: 'chief', answer: { ok: true } }, { title: 'w1', answer: { ok: true } }])).toEqual({ keep: false, notice: [] })
   })
 })
 

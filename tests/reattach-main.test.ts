@@ -819,6 +819,41 @@ describe('a card whose CLI exited and left its shell open', () => {
       expect(ptys.write.mock.calls).toEqual([['wr2', PASTE]])
     })
   })
+
+  describe('pty.accepts (the left composer asks before it types anything)', () => {
+    const GONE = 'Claude Code is no longer running in this card (only its shell is). Restart the card.'
+
+    it('refuses a card whose terminal shows its shell, marking it once, and types nothing', () => {
+      exitedCard('ac1')
+      expect(call(IPC.ptyAccepts, 'ac1')).toEqual({ ok: false, error: GONE })
+      expect(board.nodes.get('ac1')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+      expect(call(IPC.ptyAccepts, 'ac1')).toEqual({ ok: false, error: GONE })
+      expect(logged('ac1').filter((l) => l.includes('nothing typed'))).toHaveLength(1)
+      expect(ptys.write).not.toHaveBeenCalled()
+    })
+
+    it("refuses a card whose CLI never came up with that card's own failure", () => {
+      boardWith([card('ac2', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['ac2'])
+      ptys.emit('data', 'ac2', MISSING_AT_LAUNCH)
+      expect(call(IPC.ptyAccepts, 'ac2')).toEqual({ ok: false, error: 'claude is not installed or not on PATH. Install it (Settings → Engines), then Restart the card.' })
+    })
+
+    it('says the CLI is not running when a marked card no longer shows its failure', () => {
+      exitedCard('ac3')
+      call(IPC.ptyAccepts, 'ac3')
+      board.setStatus('ac3', { status: 'idle', statusDetail: 'idle' }) // a change that does not clear the mark
+      expect(call(IPC.ptyAccepts, 'ac3')).toEqual({ ok: false, error: 'Its CLI is not running. Restart the card.' })
+    })
+
+    it('takes a card with its TUI up and a terminal card, and marks neither', () => {
+      boardWith([card('ac4', 'claude', { status: 'idle', statusDetail: 'ready' }), card('ac5', 'terminal')], ['ac4', 'ac5'])
+      ptys.emit('data', 'ac4', TUI_IDLE)
+      ptys.emit('data', 'ac5', CLI_KILLED)
+      expect(call(IPC.ptyAccepts, 'ac4')).toEqual({ ok: true })
+      expect(call(IPC.ptyAccepts, 'ac5')).toEqual({ ok: true })
+      expect(board.nodes.get('ac4')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+  })
 })
 
 describe("a starting card's ready words", () => {

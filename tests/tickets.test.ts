@@ -290,6 +290,41 @@ describe('importTickets: a second import', () => {
     expect(byTicket(r.data, 4).deps).toEqual([byTicket(d, 1).id])
   })
 
+  it('a done or dropped task whose ticket changed is left as it is, with a warning that names the file and the task', () => {
+    let d = run(FILES).data
+    d = ok(updateTask(d, byTicket(d, 1).id, { state: 'done', result: 'shipped' }, 'c1'))
+    d = ok(updateTask(d, byTicket(d, 3).id, { state: 'dropped', reason: 'not needed' }, 'cond'))
+    expect(run(FILES, d).warnings).toEqual([])
+    const r = run([ticket('01', 'Schema', 'None', 'renumbered: now the export'), FILES[1], ticket('03', 'UI', '02', 'changed')], d)
+    expect([byTicket(r.data, 1), byTicket(r.data, 3)]).toEqual([byTicket(d, 1), byTicket(d, 3)])
+    expect(r.warnings).toEqual([expect.stringMatching(/^01-schema\.md: .*changed after .*T1 was done/), expect.stringMatching(/^03-ui\.md: .*changed after .*T3 was dropped/)])
+  })
+
+  it('a new or changed ticket does not wait for a dropped task: no edge, and a warning', () => {
+    let d = run(FILES).data
+    d = ok(updateTask(d, byTicket(d, 1).id, { state: 'dropped', reason: 'not needed' }, 'cond'))
+    const r = run([FILES[0], ticket('02', 'API', '01', 'changed'), FILES[2], ticket('04', 'Docs', '01, 03')], d)
+    expect(byTicket(r.data, 2).deps).toEqual([])
+    expect(byTicket(r.data, 4).deps).toEqual([byTicket(d, 3).id])
+    expect(r.warnings).toEqual([expect.stringMatching(/^02-api\.md: .*01.*T1.*dropped/), expect.stringMatching(/^04-docs\.md: .*01.*T1.*dropped/)])
+  })
+
+  it('refuses a set with the name of one imported from another folder, before changing anything', () => {
+    const d = run(FILES).data
+    const other = 'D:/q/.scratch/f/issues'
+    const r = importTickets(d, { feature: 'f', where: other, files: [ticket('01', 'Other schema'), ticket('09', 'Other')] }, 'cond', 5)
+    expect(r.ok).toBe(false)
+    expect(r.ok ? '' : r.error).toContain(WHERE)
+    expect(r.ok ? '' : r.error).toContain(other)
+    expect(r.ok ? '' : r.error).toMatch(/rename/i)
+    // the same folder written with other capitals (a drive letter) is the same folder
+    expect(importTickets(d, { feature: 'f', where: WHERE.toUpperCase(), files: FILES }, 'cond', 5).ok).toBe(true)
+    // a task whose pointer line was edited away does not block
+    let e = d
+    for (const t of d.tasks) e = ok(updateTask(e, t.id, { detail: 'my own notes' }, OWNER))
+    expect(importTickets(e, { feature: 'f', where: other, files: FILES }, 'cond', 5).ok).toBe(true)
+  })
+
   it('an update keeps deps on tasks that are not tickets of this set, and drops a ticket edge the file no longer has', () => {
     let d = run(FILES).data
     d = ok(createTask(d, { title: 'Design review' }, 'cond'))

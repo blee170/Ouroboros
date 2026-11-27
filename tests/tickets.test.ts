@@ -297,6 +297,16 @@ describe('importTickets: blocking edges', () => {
     expect(warning).toContain(`"${blocked.slice(0, 80)}"`)
   })
 
+  it('reads the first 2000 characters of a long Blocked by and says so, and never a number cut in two', () => {
+    const r = blockersOf(`\n01\n${'x\n'.repeat(1100)}02`)
+    expect(r.deps).toEqual(['f#1'])
+    expect(r.warnings).toEqual([expect.stringMatching(/^04-export\.md: Blocked by is longer than 2000 characters, and only the first 2000 were read$/)])
+    // the cut falls inside 12, which read as 1 would be ticket 01
+    const cut = `05${', y'.repeat(665)}, 12`
+    expect(cut.indexOf('12')).toBe(1999)
+    expect(blockersOf(cut).deps).toEqual(['f#5'])
+  })
+
   it('a file with no Blocked by field is a warning, not an edge', () => {
     const r = run([...BASE, { name: '04-export.md', text: '# 04: Export\n\nNo fields here.\n' }])
     expect(byTicket(r.data, 4).deps).toEqual([])

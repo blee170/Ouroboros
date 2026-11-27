@@ -853,6 +853,15 @@ describe('a card whose CLI exited and left its shell open', () => {
       expect(call(IPC.ptyAccepts, 'ac5')).toEqual({ ok: true })
       expect(board.nodes.get('ac4')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
     })
+
+    it('takes a marked card again once its CLI drew itself (started again by hand): it refuses only what pty.write refuses', () => {
+      exitedCard('ac6')
+      expect(call(IPC.ptyAccepts, 'ac6')).toEqual({ ok: false, error: GONE })
+      ptys.emit('data', 'ac6', TUI_IDLE)
+      expect(call(IPC.ptyAccepts, 'ac6')).toEqual({ ok: true })
+      call(IPC.ptyWrite, 'ac6', PASTE)
+      expect(ptys.write).toHaveBeenCalledWith('ac6', PASTE)
+    })
   })
 })
 

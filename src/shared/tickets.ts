@@ -345,6 +345,8 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
   const prefix = `${set.feature}#`
   const ofSet = new Set(data.tasks.filter((x) => x.ticket?.startsWith(prefix)).map((x) => x.id))
   const ids = new Map<number, string>()
+  /** tickets whose task is dropped: a dep on one could never be met */
+  const dropped = new Set<number>()
   const created: Task[] = []
   const updated: Task[] = []
   const unchanged: Task[] = []
@@ -361,13 +363,15 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
     if (existing && (finished || existing.ticketHash === ticketHash)) {
       unchanged.push(existing)
       ids.set(t.n, existing.id)
+      if (existing.state === 'dropped') dropped.add(t.n)
       continue
     }
     const title = cleanLine(t.title, TITLE_MAX)
     if (t.title.length > TITLE_MAX) warnings.push(`${t.file}: title cut to ${TITLE_MAX} characters`)
     const { detail, cut } = ticketDetail(t, set.where)
     if (cut) warnings.push(`${t.file}: body cut to fit a task's detail (the file has all of it)`)
-    const deps = blockers.map((n) => ids.get(n)!)
+    for (const n of blockers) if (dropped.has(n)) warnings.push(`${t.file}: blocked by ${pad(n)}, whose task ${ids.get(n)} is dropped (no edge)`)
+    const deps = blockers.filter((n) => !dropped.has(n)).map((n) => ids.get(n)!)
     const r = existing
       ? updateTask(d, existing.id, { title, detail, deps: [...existing.deps.filter((x) => !ofSet.has(x)), ...deps] }, actor, now)
       : createTask(d, { title, detail, deps }, actor, now)

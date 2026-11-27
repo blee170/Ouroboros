@@ -52,6 +52,35 @@ describe('listSkillsIn', () => {
     expect(list.find((s) => s.name === 'help')).toMatchObject({ source: 'builtin' })
   })
 
+  it("reads the skill paths a plugin's manifest names: skill folders, folders of them, the string form; never outside the plugin", () => {
+    const configDir = tmp()
+    const base = tmp()
+    // the mattpocock-skills layout: skills grouped one level down, some groups the manifest leaves out
+    const mp = join(base, 'mp', '1.3.2')
+    file(join(mp, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'mattpocock-skills', skills: ['./skills/engineering/to-tickets', './skills/engineering/tdd', './skills/productivity', '../outside', '/abs/elsewhere', 42] }))
+    file(join(mp, 'skills', 'engineering', 'to-tickets', 'SKILL.md'), '---\nname: to-tickets\ndescription: Break a plan into tickets\n---\n')
+    file(join(mp, 'skills', 'engineering', 'tdd', 'SKILL.md'), '# no frontmatter: the folder name is the name')
+    file(join(mp, 'skills', 'engineering', 'unlisted', 'SKILL.md'), '---\nname: unlisted\n---\n')
+    file(join(mp, 'skills', 'productivity', 'grill-me', 'SKILL.md'), '---\nname: grill-me\ndescription: Grill me\n---\n')
+    file(join(mp, 'skills', 'deprecated', 'old', 'SKILL.md'), '---\nname: old\n---\n')
+    file(join(base, 'mp', 'outside', 'SKILL.md'), '---\nname: escaped\n---\n')
+    // the string form, next to the default skills/ folder that is still read
+    const one = join(base, 'one', '1.0.0')
+    file(join(one, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'one', skills: './extra' }))
+    file(join(one, 'extra', 'alpha', 'SKILL.md'), '---\nname: alpha\n---\n')
+    file(join(one, 'skills', 'beta', 'SKILL.md'), '---\nname: beta\n---\n')
+    // a broken manifest: only the default folder
+    const bad = join(base, 'bad', '1.0.0')
+    file(join(bad, '.claude-plugin', 'plugin.json'), '{ not json')
+    file(join(bad, 'skills', 'gamma', 'SKILL.md'), '---\nname: gamma\n---\n')
+    file(join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'mattpocock-skills@mp': [{ installPath: mp }], 'one@x': [{ installPath: one }], 'bad@x': [{ installPath: bad }] } }))
+    const names = listSkillsIn({ configDir, cwd: '' })
+      .filter((s) => s.source === 'plugin')
+      .map((s) => s.name)
+    expect(names).toEqual(['bad:gamma', 'mattpocock-skills:grill-me', 'mattpocock-skills:tdd', 'mattpocock-skills:to-tickets', 'one:alpha', 'one:beta'])
+    expect(listSkillsIn({ configDir, cwd: '' }).find((s) => s.name === 'mattpocock-skills:to-tickets')?.description).toBe('Break a plan into tickets')
+  })
+
   it('copes with an empty config dir and no cwd', () => {
     const list = listSkillsIn({ configDir: tmp(), cwd: '' })
     expect(list.every((s) => s.source === 'builtin')).toBe(true)

@@ -310,10 +310,20 @@ function hash(s: string): string {
 }
 
 const CUT_NOTE = '[cut to fit: the ticket file below has the rest]'
+const POINTER = 'Ticket: '
+
+const pointerLine = (where: string, file: string): string => cleanLine(`${POINTER}${where}/${file}`, 1000)
+
+/** The folder a detail's last line points at, while that line is still a ticket pointer (the ledger's edits may replace it). */
+function pointerFolder(detail: string | undefined): string | undefined {
+  const last = detail ? detail.slice(detail.lastIndexOf('\n') + 1) : ''
+  const slash = last.lastIndexOf('/')
+  return last.startsWith(POINTER) && slash >= POINTER.length ? last.slice(POINTER.length, slash) : undefined
+}
 
 /** The body, then a line that points at the file; a body that does not fit is cut so the pointer still does. */
 function ticketDetail(t: Ticket, where: string): { detail: string; cut: boolean } {
-  const pointer = cleanLine(`Ticket: ${where}/${t.file}`, 1000)
+  const pointer = pointerLine(where, t.file)
   const body = cleanText(t.body, Number.MAX_SAFE_INTEGER)
   const full = body ? `${body}\n\n${pointer}` : pointer
   if (full.length <= DETAIL_MAX) return { detail: full, cut: false }
@@ -323,11 +333,23 @@ function ticketDetail(t: Ticket, where: string): { detail: string; cut: boolean 
 
 /**
  * One import as one fold over createTask / updateTask, so a refusal anywhere leaves the ledger as it was. A ticket
- * with no task becomes one; a done or dropped task stays as it is; an open task whose file did not change since the
- * last import is left (with the ledger's own edits); one whose file changed takes the file's title, detail and edges.
+ * with no task becomes one; a done or dropped task stays as it is (with a warning when its ticket changed since); an
+ * open task whose file did not change since the last import is left (with the ledger's own edits); one whose file
+ * changed takes the file's title, detail and edges. No edge goes to a dropped task, and a set with the name of one
+ * imported from another folder is refused.
  */
 export function importTickets(data: LedgerData, set: TicketSet, by: string, now = Date.now()): TicketImport {
   if (!isFeatureName(set.feature)) return { ok: false, error: `not a ticket set name: ${cleanLine(set.feature, 80)}` }
+  const prefix = `${set.feature}#`
+  // one name in two folders shares ticket keys, so the second set would overwrite the first one's tasks. Capitals do
+  // not count: a Windows folder can come with another drive letter case from a card than from the project
+  const mine = (pointerFolder(pointerLine(set.where, 'x')) ?? '').toLowerCase()
+  for (const x of data.tasks) {
+    const theirs = x.ticket?.startsWith(prefix) ? pointerFolder(x.detail) : undefined
+    if (theirs !== undefined && theirs.toLowerCase() !== mine) {
+      return { ok: false, error: `ticket set "${set.feature}" in ${set.where} has the name of the set imported from ${theirs}, and the two would overwrite each other's tasks. Rename one of the two feature folders and import again; nothing was imported` }
+    }
+  }
   // ticket text is written by a model: it never carries the owner's mark, whoever starts the import
   const actor = cleanLine(by, 80) && cleanLine(by, 80) !== OWNER ? by : TICKET_ACTOR
   const { tickets, skipped } = parseTickets(set.files)
@@ -342,7 +364,6 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
   }
   const sorted = blockingOrder(tickets, edges)
   if (!sorted.ok) return sorted
-  const prefix = `${set.feature}#`
   const ofSet = new Set(data.tasks.filter((x) => x.ticket?.startsWith(prefix)).map((x) => x.id))
   const ids = new Map<number, string>()
   /** tickets whose task is dropped: a dep on one could never be met */

@@ -200,7 +200,8 @@ const PADDED = /^0\d/
 const FILE_REST = /[-_]\p{L}[\p{L}\p{N}._-]*/uy
 // digits joined by - . / or :, of which three groups or more are a date, a version or a time, never a ticket
 const NUMBERS = /\d+(?:[-./:]\d+)*/y
-const SEPARATOR = /[,;&/+]|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/uy
+// a slash only between numbers (01/02, #1/#2): in a URL or a path it is no list
+const SEPARATOR = /[,;&+]|(?<=\d\s*)\/(?=\s*#?\d)|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/uy
 const SPACE = /\s+/y
 // a line's leading 1. or 3) is a list's marker, in any order, never 01.: a leading zero is how a ticket number is written
 const LIST_MARKER = /^\s*[1-9]\d{0,2}[.)](?=\s|$)/

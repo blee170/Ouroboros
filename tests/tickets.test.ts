@@ -157,6 +157,7 @@ describe('importTickets: blocking edges', () => {
     const t4 = byTicket(r.data, 4)
     return { deps: t4.deps.map((id) => r.data.tasks.find((t) => t.id === id)!.ticket).sort(), warnings: r.warnings }
   }
+  const file04 = (fields: string): TicketFile => ({ name: '04-export.md', text: `# 04: Export\n\n${fields}\n\n**Status:** ready\n` })
 
   // every input of the second fix round: an edge only from an unambiguous reference, and no ticket number or title of
   // the set left in the value without an edge or a warning that names it
@@ -203,6 +204,16 @@ describe('importTickets: blocking edges', () => {
     ['N/A', [], null],
     // a line it does not take is still read for a ticket it names
     ['01\n02: API', ['f#1'], /^04-export\.md: Blocked by ends before a line that mentions 02, which is read as body \(no edge\)$/],
+    ['01\n\n- 02', ['f#1'], /^04-export\.md: Blocked by ends before a line that mentions 02, which is read as body \(no edge\)$/],
+    ['None\n\n- 02 reviews the export', [], null],
+    // an empty value is said like a missing field, and the paragraph after it is not read
+    ['', [], /^04-export\.md: empty Blocked by field \(no edge\)$/],
+    ['\n\n01, 02', [], /^04-export\.md: empty Blocked by field \(no edge\)$/],
+    // a list under an empty field line is its value, blank line or not; a bold label in one is no new field
+    ['\n\n- 01\n- 02', ['f#1', 'f#2'], null],
+    ['\n- **01**: Add schema\n- **02**: API', ['f#1', 'f#2'], null],
+    [file04('## Blocked by\n- **01**: Add schema\n- **02**: API'), ['f#1', 'f#2'], null],
+    [file04('## Blocked by\n\n- **01**: Add schema\n\n- **02**: API'), ['f#1', 'f#2'], null],
     // a dash makes a range only between numbers written alike: both zero-padded, or no space around it
     ['02 - 3 endpoints first', ['f#2'], /mentions 03, but not/],
     ['1 - 3', ['f#1'], /mentions 03, but not/],
@@ -239,7 +250,6 @@ describe('importTickets: blocking edges', () => {
   // an item (a line, split at , ; and "and") is a reference only by how it starts: a number, a range or a title
   it.each([
     ['None (can start immediately)', []],
-    ['', []],
     ['01', ['f#1']],
     ['01, 02', ['f#1', 'f#2']],
     ['#1 and #2', ['f#1', 'f#2']],

@@ -169,8 +169,9 @@ const NONE = /^[\s"'`“”‘’([*_+•-]*(?:none|n\/a)\b/i
 const LEAD = /[\s"'`“”‘’«»()[\]{}<>*_+•·-]*/y
 // a ticket number at an item's start, after #, "ticket" or "issue" or not: 01, #1, Ticket 02
 const REF = /(?:(?:tickets?|issues?)\s*#?\s*|#\s*)?(\d{1,6})(?![\p{L}\p{N}])/iuy
-// the rest of a range of them: 01-03, 01..03, 01 through 03, tickets 1 to 3
-const RANGE = /\s*(?:-|–|—|\.\.|to(?![\p{L}\p{N}])|through(?![\p{L}\p{N}]))\s*#?(\d{1,6})(?![\p{L}\p{N}])/iuy
+// the rest of a range of them: 01-03, 01 – 03, 01..03, 01 through 03, tickets 1 to 3
+const RANGE = /(\s*)(-|–|—|\.\.|to(?![\p{L}\p{N}])|through(?![\p{L}\p{N}]))(\s*)#?(\d{1,6})(?![\p{L}\p{N}])/iuy
+const PADDED = /^0\d/
 // the rest of a ticket's file name after its number: 03-phase-2-ui.md
 const FILE_REST = /[-_]\p{L}[\p{L}\p{N}._-]*/uy
 // digits joined by - . / or :, of which three groups or more are a date, a version or a time, never a ticket
@@ -242,15 +243,16 @@ function numberAt(s: string, at: number, index: TicketIndex): { refs: Refs; end:
   const a = Number(m[1])
   RANGE.lastIndex = end
   const r = RANGE.exec(s)
-  if (r) {
-    const b = Number(r[1])
+  // a dash makes a range only between numbers written alike: 01 – 03 or 1-3, never 02 - 3 endpoints
+  if (r && (!/[-–—]/.test(r[2]) || !(r[1] || r[3]) || (PADDED.test(m[1]) && PADDED.test(r[4])))) {
+    const b = Number(r[4])
     if (index.known.has(a) && index.known.has(b)) {
       const [lo, hi] = a < b ? [a, b] : [b, a]
       return { refs: index.numbers.filter((n) => n >= lo && n <= hi).map((n) => [n, String(n)]), end: RANGE.lastIndex }
     }
     // not a range between two tickets: the first number is the reference, an unknown second one is still said, and a
     // ticket's number second is left to the mentions
-    if (!index.known.has(b)) return { refs: [[a, m[1]], [b, r[1]]], end: RANGE.lastIndex }
+    if (!index.known.has(b)) return { refs: [[a, m[1]], [b, r[4]]], end: RANGE.lastIndex }
   }
   FILE_REST.lastIndex = end
   if (FILE_REST.exec(s)) end = FILE_REST.lastIndex

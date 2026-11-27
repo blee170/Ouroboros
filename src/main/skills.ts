@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { SkillEntry } from '@shared/protocol'
@@ -41,9 +41,17 @@ function frontmatter(file: string): { name?: string; description?: string } {
   return { name: get('name'), description: get('description') }
 }
 
+/** A folder's entries, or none when the path is missing or is no folder (a manifest may name a file). */
+function entriesOf(dir: string): Dirent[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+}
+
 function commandsIn(dir: string, prefix: string, source: SkillEntry['source'], out: SkillEntry[]): void {
-  if (!existsSync(dir)) return
-  for (const f of readdirSync(dir, { withFileTypes: true })) {
+  for (const f of entriesOf(dir)) {
     if (f.isDirectory()) commandsIn(join(dir, f.name), prefix, source, out)
     else if (f.name.endsWith('.md')) out.push({ name: prefix + basename(f.name, '.md'), description: frontmatter(join(dir, f.name)).description, source })
   }
@@ -58,8 +66,7 @@ function skillAt(dir: string, prefix: string, source: SkillEntry['source'], out:
 }
 
 function skillsIn(dir: string, prefix: string, source: SkillEntry['source'], out: SkillEntry[]): void {
-  if (!existsSync(dir)) return
-  for (const f of readdirSync(dir, { withFileTypes: true })) if (f.isDirectory()) skillAt(join(dir, f.name), prefix, source, out)
+  for (const f of entriesOf(dir)) if (f.isDirectory()) skillAt(join(dir, f.name), prefix, source, out)
 }
 
 /**

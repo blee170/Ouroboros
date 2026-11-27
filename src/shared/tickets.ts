@@ -179,6 +179,8 @@ const SEPARATOR = /[,;&/+]|(?<![\p{L}\p{N}])(?:and|or|then|및)(?![\p{L}\p{N}])/
 const SPACE = /\s+/y
 // 1. 2. 3. as markers, never 01.: a leading zero is how a ticket number is written
 const LIST_MARKER = /^\s*([1-9]\d{0,2})[.)]\s+/
+// a markdown link's target, which is not read: [01](01-add-schema.md)
+const LINK_TARGET = /\]\([^)\n]*\)/g
 const BOUNDARY = /^(?![\p{L}\p{N}])/u
 const WORD = /[\p{L}\p{N}]/u
 
@@ -255,13 +257,22 @@ function numberAt(s: string, at: number, index: TicketIndex): { refs: Refs; end:
   return { refs: [[a, m[1]]], end }
 }
 
-/** Where the item after `from` starts (-1: none), and whether a letter or digit comes before that. */
+/**
+ * Where the item after `from` starts (-1: none), and whether a letter or digit comes before that. Brackets opened after
+ * `from` hold no separator and no words: 01 (schema and API) is one item, 01 02 (API) a chain.
+ */
 function itemAfter(s: string, from: number): { next: number; words: boolean } {
   let words = false
+  let depth = 0
   for (let i = from; i < s.length; i++) {
-    SEPARATOR.lastIndex = i
-    if (SEPARATOR.test(s)) return { next: SEPARATOR.lastIndex, words }
-    words ||= WORD.test(s[i])
+    const c = s[i]
+    if (c === '(' || c === '[') depth++
+    else if (c === ')' || c === ']') depth = Math.max(0, depth - 1)
+    else if (!depth) {
+      SEPARATOR.lastIndex = i
+      if (SEPARATOR.test(s)) return { next: SEPARATOR.lastIndex, words }
+      words ||= WORD.test(c)
+    }
   }
   return { next: -1, words }
 }
@@ -360,7 +371,12 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
     else if (index.known.has(n)) found.add(n)
     else unknown.add(raw)
   }
-  const lines = t.blockedText.slice(0, BLOCKED_READ_MAX).toLowerCase().split('\n').filter((l) => l.trim())
+  const lines = t.blockedText
+    .slice(0, BLOCKED_READ_MAX)
+    .toLowerCase()
+    .replace(LINK_TARGET, (m) => `]${' '.repeat(m.length - 1)}`)
+    .split('\n')
+    .filter((l) => l.trim())
   // every line an ordered list item numbered 1, 2, 3 …: those numbers are the list's, not tickets
   const markers = lines.map((l) => LIST_MARKER.exec(l))
   const listed = markers.every((m, i) => m && Number(m[1]) === i + 1)

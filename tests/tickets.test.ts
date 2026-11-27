@@ -340,6 +340,12 @@ describe('importTickets: blocking edges', () => {
     expect(r.warnings.join('\n')).toMatch(/04-export\.md.*itself/)
   })
 
+  it('a slash after a number that is no ticket adds no edge: 2024/05 starts no list', () => {
+    const r = blockersOf('02, 2024/05 release')
+    expect(r.deps).toEqual(['f#2'])
+    expect(r.warnings).toEqual([expect.stringMatching(/names 2024, which is no ticket/), expect.stringMatching(/mentions 05, but not/)])
+  })
+
   it('creates in blocking order, not file order', () => {
     const r = run([ticket('01', 'Needs the other', '02'), ticket('02', 'Comes first')])
     expect(r.created.map((t) => [t.id, t.ticket, t.deps])).toEqual([

@@ -484,6 +484,8 @@ describe('a card whose CLI exited and left its shell open', () => {
     "\u001b[?25l\u001b[m\u001b[20;1H\u001b[?25h",
     "PS C:\\Users\\piz91\\Ouroboros\\.claude\\worktrees\\serene-mirzakhani-3e232b> ",
   ]
+  /** a launch whose CLI is not installed: PowerShell 5.1's error and its prompt in one chunk (built from the message's shape that status.test.ts reads) */
+  const MISSING_AT_LAUNCH = "PS C:\\work> claude\r\nclaude : The term 'claude' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.\r\nAt line:1 char:1\r\n+ claude\r\n+ ~~~~~~\r\n    + CategoryInfo          : ObjectNotFound: (claude:String) [], CommandNotFoundException\r\n    + FullyQualifiedErrorId : CommandNotFoundException\r\n \r\nPS C:\\work> "
   const FAILED = 'failed: Claude Code is no longer running in this card (only its shell is). Restart the card.'
   /** what the composer, voice and the Changes panel write (a bracketed paste; Enter follows 150 ms later) */
   const PASTE = '\u001b[200~fix the build\u001b[201~'
@@ -774,6 +776,18 @@ describe('a card whose CLI exited and left its shell open', () => {
       exitedCard('pw4')
       call(IPC.ptyType, 'pw4', 'claude\r')
       expect(ptys.write.mock.calls).toEqual([['pw4', 'claude\r']])
+    })
+
+    it('is not written to a card whose CLI was missing at launch (the error and the prompt came while it was starting); the owner keys still are', () => {
+      boardWith([card('lf1', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['lf1'])
+      ptys.emit('data', 'lf1', MISSING_AT_LAUNCH)
+      expect(board.nodes.get('lf1')?.data.statusDetail).toMatch(/^failed: claude is not installed or not on PATH/)
+      ptys.emit('data', 'lf1', '\u001b[?25h') // the shell's next chunk
+      call(IPC.ptyWrite, 'lf1', PASTE)
+      call(IPC.ptyWrite, 'lf1', '\r')
+      expect(ptys.write).not.toHaveBeenCalled()
+      call(IPC.ptyType, 'lf1', 'claude\r')
+      expect(ptys.write.mock.calls).toEqual([['lf1', 'claude\r']])
     })
 
     it('a newly registered inbox does not let it into the shell the terminal shows; the TUI drawn again does', () => {

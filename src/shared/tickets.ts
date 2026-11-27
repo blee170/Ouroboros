@@ -355,7 +355,10 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
     // the resolved edges count too: a blocker whose file appears later changes what the same text means
     const ticketHash = hash([t.title, t.body, t.blockedText ?? '', blockers.join(',')].join('\0'))
     const existing = d.tasks.find((x) => x.ticket === key)
-    if (existing && (existing.state === 'done' || existing.state === 'dropped' || existing.ticketHash === ticketHash)) {
+    const finished = existing?.state === 'done' || existing?.state === 'dropped'
+    // a renumbered set would otherwise put new work under a finished task with no word
+    if (finished && existing.ticketHash !== ticketHash) warnings.push(`${t.file}: changed after its task ${existing.id} was ${existing.state}; the task is left as it is`)
+    if (existing && (finished || existing.ticketHash === ticketHash)) {
       unchanged.push(existing)
       ids.set(t.n, existing.id)
       continue

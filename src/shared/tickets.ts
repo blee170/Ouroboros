@@ -352,10 +352,15 @@ function readItems(line: string, index: TicketIndex, refer: (n: number, raw: str
   return rest + line.slice(from)
 }
 
-/** A value's lines as they are read: at most BLOCKED_READ_MAX characters, lower case, list markers and link targets blanked. */
+/**
+ * A value's lines as they are read: at most BLOCKED_READ_MAX characters, never ending in a word or number cut in two (12
+ * read as 1), lower case, list markers and link targets blanked.
+ */
 function readable(text: string): string[] {
+  let end = Math.min(text.length, BLOCKED_READ_MAX)
+  if (end < text.length && WORD.test(text[end])) while (end && WORD.test(text[end - 1])) end--
   return text
-    .slice(0, BLOCKED_READ_MAX)
+    .slice(0, end)
     .toLowerCase()
     .replace(LINK_TARGET, (m) => `]${' '.repeat(m.length - 1)}`)
     .split('\n')
@@ -416,6 +421,7 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
   const loose = [...mentioned].filter(([n]) => !found.has(n)).map(([, name]) => name)
   const below = [...after].filter(([n]) => !found.has(n)).map(([, name]) => name)
   const warnings: string[] = []
+  if (t.blockedText.length > BLOCKED_READ_MAX) warnings.push(`${t.file}: Blocked by is longer than ${BLOCKED_READ_MAX} characters, and only the first ${BLOCKED_READ_MAX} were read`)
   if (unknown.size) warnings.push(`${t.file}: Blocked by names ${[...unknown].join(', ')}, which ${unknown.size === 1 ? 'is no ticket' : 'are no tickets'} of this set (no edge)`)
   if (self) warnings.push(`${t.file}: Blocked by names the ticket itself (no edge)`)
   if (!found.size && !unknown.size && !self && (loose.length || !NONE.test(t.blockedText))) {

@@ -23,6 +23,8 @@ export interface Ticket {
   body: string
   /** the Blocked by value as written: '' when the field is empty, undefined when the file has no such field */
   blockedText: string | undefined
+  /** the body lines right after a Blocked by value that it does not take, read only to say a ticket they name */
+  blockedTail: string | undefined
 }
 
 export interface SkippedFile {
@@ -84,19 +86,22 @@ function fieldAt(line: string): { kind: FieldKind; rest: string; heading: boolea
 interface OpenField {
   blocked: boolean
   heading: boolean
+  /** the field's own line holds a value, which ends with that line unless a list comes right under it */
+  inline: boolean
   value: string[]
   /** blank lines seen since the last value line: the value's, or the body's once the next line says the value ended */
   held: number
-  /** the value is a list under an empty field line, which runs on over blank lines between its items */
+  /** the value goes on as a list (under the field line), which runs on over blank lines between its items */
   list: boolean
 }
 
 /**
- * Whether a line after a field's value so far still belongs to it. A line right after it does. After a blank line only
- * a list under an empty field line does (or, under a heading, its first block), so the prose after a field is body.
+ * Whether a line after a field's value so far still belongs to it. A line right after it does, but under a value on the
+ * field's own line only a list item does. After a blank line only a list under an empty field line does (or, under a
+ * heading, its first block), so the prose after a field is body.
  */
 function continues(f: OpenField, line: string): boolean {
-  if (!f.held) return true
+  if (!f.held) return !f.inline || f.list || LIST_ITEM.test(line)
   if (!f.value.length) return f.heading || LIST_ITEM.test(line)
   return f.list && LIST_ITEM.test(line)
 }
@@ -129,6 +134,8 @@ export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[];
       continue
     }
     const body: string[] = []
+    const tail: string[] = []
+    let tailing = false
     let blocked: string[] | undefined
     let open: OpenField | undefined
     const close = (): void => {
@@ -139,32 +146,47 @@ export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[];
     lines.forEach((line, i) => {
       if (i === h) return
       const field = fieldAt(line)
+      const plain = !field && !HEADING.test(line) && !CHECKBOX.test(line)
       if (field && field.kind !== 'other') {
+        tailing = false
         close()
-        open = { blocked: field.kind === 'blocked by', heading: field.heading, value: field.rest ? [field.rest] : [], held: 0, list: false }
+        open = { blocked: field.kind === 'blocked by', heading: field.heading, inline: !!field.rest, value: field.rest ? [field.rest] : [], held: 0, list: false }
         if (open.blocked) blocked ??= []
       } else if (!line.trim()) {
+        tailing = false
         if (open) open.held++
         else body.push(line)
-      } else if (open && !field && !HEADING.test(line) && !CHECKBOX.test(line) && continues(open, line)) {
-        if (!open.value.length) open.list = LIST_ITEM.test(line)
+      } else if (open && plain && continues(open, line)) {
+        if (open.value.length === (open.inline ? 1 : 0)) open.list = LIST_ITEM.test(line)
         else for (; open.held; open.held--) open.value.push('')
         open.held = 0
         open.value.push(line)
       } else {
+        // the lines right under a Blocked by value that it does not take are body, and say a ticket they name
+        if (!plain) tailing = false
+        else if (open) tailing = open.blocked && open.value.length > 0 && !open.held
         close()
         body.push(line)
+        if (tailing) tail.push(line)
       }
     })
     close()
-    tickets.push({ n, file: f.name, title, body: body.join('\n').replace(/\n{3,}/g, '\n\n').trim(), blockedText: blocked?.join('\n').trim() })
+    tickets.push({
+      n,
+      file: f.name,
+      title,
+      body: body.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+      blockedText: blocked?.join('\n').trim(),
+      blockedTail: tail.length ? tail.join('\n') : undefined
+    })
   }
   return { tickets, skipped }
 }
 
 /** How much of a Blocked by value is read: a list of blockers fits many times over, and the cost stays bounded. */
 const BLOCKED_READ_MAX = 2000
-const NONE = /^[\s"'`“”‘’([*_+•-]*(?:none|n\/a)\b/i
+// a value that says there is no blocker: None, N/A, Nothing, No blockers, 없음, or a dash alone
+const NONE = /^[\s"'`“”‘’([*_+•-]*(?:none|n\/a|nothing|no\s+blockers?|없음)(?![\p{L}\p{N}])|^[\s*_–—-]+$/iu
 // what may come before an item's reference: space, a bullet, quotes, brackets, emphasis
 const LEAD = /[\s"'`“”‘’«»()[\]{}<>*_+•·-]*/y
 // a ticket number at an item's start, after #, "ticket" or "issue" or not: 01, #1, Ticket 02
@@ -328,6 +350,16 @@ function readItems(line: string, index: TicketIndex, refer: (n: number, raw: str
   return rest + line.slice(from)
 }
 
+/** A value's lines as they are read: at most BLOCKED_READ_MAX characters, lower case, list markers and link targets blanked. */
+function readable(text: string): string[] {
+  return text
+    .slice(0, BLOCKED_READ_MAX)
+    .toLowerCase()
+    .replace(LINK_TARGET, (m) => `]${' '.repeat(m.length - 1)}`)
+    .split('\n')
+    .map((line) => line.replace(LIST_MARKER, (m) => ' '.repeat(m.length)))
+}
+
 /** Each ticket a line mentions by its number or its title, into `into` (ticket → how to name it). */
 function mentionsIn(line: string, index: TicketIndex, into: Map<number, string>): void {
   for (let i = 0; i < line.length; ) {
@@ -373,14 +405,13 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
     else if (index.known.has(n)) found.add(n)
     else unknown.add(raw)
   }
-  const lines = t.blockedText
-    .slice(0, BLOCKED_READ_MAX)
-    .toLowerCase()
-    .replace(LINK_TARGET, (m) => `]${' '.repeat(m.length - 1)}`)
-    .split('\n')
   const mentioned = new Map<number, string>()
-  for (const line of lines) mentionsIn(readItems(line.replace(LIST_MARKER, (m) => ' '.repeat(m.length)), index, refer), index, mentioned)
+  for (const line of readable(t.blockedText)) mentionsIn(readItems(line, index, refer), index, mentioned)
+  // the lines right after the value, unless it said there is no blocker
+  const after = new Map<number, string>()
+  if (t.blockedTail && (found.size || !NONE.test(t.blockedText))) for (const line of readable(t.blockedTail)) mentionsIn(line, index, after)
   const loose = [...mentioned].filter(([n]) => !found.has(n)).map(([, name]) => name)
+  const below = [...after].filter(([n]) => !found.has(n)).map(([, name]) => name)
   const warnings: string[] = []
   if (unknown.size) warnings.push(`${t.file}: Blocked by names ${[...unknown].join(', ')}, which ${unknown.size === 1 ? 'is no ticket' : 'are no tickets'} of this set (no edge)`)
   if (self) warnings.push(`${t.file}: Blocked by names the ticket itself (no edge)`)
@@ -389,6 +420,7 @@ function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; w
   } else if (loose.length) {
     warnings.push(`${t.file}: Blocked by mentions ${loose.join(', ')}, but not as ${loose.length === 1 ? 'a blocker' : 'blockers'} (no edge)`)
   }
+  if (below.length) warnings.push(`${t.file}: Blocked by ends before a line that mentions ${below.join(', ')}, which is read as body (no edge)`)
   return { blockers: [...found].sort((a, b) => a - b), warnings }
 }
 

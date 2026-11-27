@@ -21,6 +21,7 @@ const api: OuroborosApi = {
     kill: (nodeId) => ipcRenderer.invoke(IPC.ptyKill, nodeId),
     attach: (nodeId) => ipcRenderer.invoke(IPC.ptyAttach, nodeId),
     pasteImage: (nodeId, path) => ipcRenderer.invoke(IPC.ptyPasteImage, nodeId, path),
+    accepts: (nodeId) => ipcRenderer.invoke(IPC.ptyAccepts, nodeId),
     onData: (nodeId, cb) => ptyData.on(nodeId, cb),
     onExit: (cb) => on<{ nodeId: string; code: number }>(IPC.ptyExit, (p) => cb(p.nodeId, p.code))
   },

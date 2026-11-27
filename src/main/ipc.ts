@@ -98,7 +98,7 @@ function liveCards(board: Board): Set<string> {
 import { createWorktree, removeWorktree } from './worktree'
 import { listClaudeSessions, listSubfolders, readSessionUsage, realTranscriptPath, sessionTranscript, transcriptPath } from './claude-history'
 import { readChat, type ChatCursor } from './chat-transcript'
-import { CHAT_VIEW_PROMPT, chatCapable, type ChatRead } from '@shared/chat'
+import { CHAT_VIEW_PROMPT, chatCapable, type AcceptsAnswer, type ChatRead } from '@shared/chat'
 import { getChanges, getDiff, revertFile } from './git-changes'
 import { createCheckpoint, deleteCheckpoint, listCheckpoints, restoreCheckpoint } from './checkpoints'
 import { normalizePath, type SessionRegistry } from './windows'
@@ -3064,6 +3064,14 @@ export function registerIpc(ctx: MainContext): void {
     // written by the app, not typed: the line on the card's keyboard is no longer known
     if (typeof nodeId === 'string') ownerWords.untracked(nodeId)
     void ptys.write(nodeId, data)
+  })
+  // the left composer asks before it types (pty.write answers nothing): a refused card gets nothing, the text stays in the box
+  ipcMain.handle(IPC.ptyAccepts, (_e, nodeId: unknown): AcceptsAnswer => {
+    if (typeof nodeId !== 'string') return { ok: false, error: 'no such card' }
+    const s = ctx.windows.forNode(nodeId)
+    if (s && !launchFailed.has(nodeId) && shellIsBack(shellWatch.get(nodeId))) shellOnly(s, nodeId, `accepts: ${nodeId} asked about while its terminal shows the shell's own prompt`, 'the composer keeps the text, nothing typed')
+    if (!launchFailed.has(nodeId)) return { ok: true }
+    return { ok: false, error: failureOf(s?.board.nodes.get(nodeId)?.data.statusDetail) ?? 'Its CLI is not running. Restart the card.' }
   })
   // the owner's keys on a card's terminal: written the same way, and read for the line they type (their own words)
   ipcMain.on(IPC.ptyType, (_e, nodeId: string, data: string) => {

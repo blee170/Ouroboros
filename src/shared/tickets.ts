@@ -17,11 +17,12 @@ export interface TicketFile {
 export interface Ticket {
   n: number
   file: string
+  /** the heading without the ticket's number, as cleanLine leaves it (never empty) */
   title: string
   /** the file without its heading, Blocked by and Status fields */
   body: string
-  /** the Blocked by value as written ('' when there is none) */
-  blockedText: string
+  /** the Blocked by value as written: '' when the field is empty, undefined when the file has no such field */
+  blockedText: string | undefined
 }
 
 export interface SkippedFile {
@@ -51,11 +52,54 @@ export interface TicketSetInfo {
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/
 // `# 01: Title`, `# Ticket 12 - Title`, `# #4: Title`: the number only when a separator (or nothing) follows it
 const NUMBERED = /^(?:ticket\s*)?#?(\d{1,6})\s*(?:[:.)–—-](?:\s+|$)|$)(.*)$/i
-const FIELD = /^\s*(?:[-*+]\s+)?\*\*\s*([^*\n]{1,40}?)\s*(?::\s*\*\*|\*\*\s*:)\s?(.*)$/
+// `# 01 Title`: the number is the ticket's only when it is the file's (`# 7 Habits` keeps its 7)
+const SPACED = /^(?:ticket\s*)?#?(\d{1,6})\s+(.*)$/i
+// `**Label:** x`, `**Label**: x`, `*Label:* x`; for the two fields read here also `**Label** x`
+const EMPHASIS_FIELD = /^\s*(?:[-*+]\s+)?(\*\*|\*|__|_)\s*([^*_:\n]{1,40}?)\s*(:?)\s*\1(?![*_])\s*(:?)\s*(.*)$/
+const PLAIN_FIELD = /^\s*(?:[-*+]\s+)?(blocked\s+by|status)\s*:\s*(.*)$/i
 const CHECKBOX = /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/
-const NONE = /^\s*(?:none|n\/a)\b/i
+const LIST_ITEM = /^\s*(?:[-*+•]|\d{1,6}[.)])\s+\S/
 
 const pad = (n: number): string => String(n).padStart(2, '0')
+
+type FieldKind = 'blocked by' | 'status' | 'other'
+const kindOf = (label: string): FieldKind => {
+  const l = label.toLowerCase().replace(/\s+/g, ' ').trim()
+  return l === 'blocked by' || l === 'status' ? l : 'other'
+}
+
+/** A field line: Blocked by and Status in any of their forms (a heading among them), any other only as a bold or italic label with a colon. */
+function fieldAt(line: string): { kind: FieldKind; rest: string; heading: boolean } | undefined {
+  const h = HEADING.exec(line)
+  if (h) {
+    const kind = kindOf(h[1].replace(/[*_]/g, '').replace(/:\s*$/, ''))
+    return kind === 'other' ? undefined : { kind, rest: '', heading: true }
+  }
+  const e = EMPHASIS_FIELD.exec(line)
+  if (e && (kindOf(e[2]) !== 'other' || e[3] || e[4])) return { kind: kindOf(e[2]), rest: e[5].trim(), heading: false }
+  const p = PLAIN_FIELD.exec(line)
+  return p ? { kind: kindOf(p[1]), rest: p[2].trim(), heading: false } : undefined
+}
+
+interface OpenField {
+  blocked: boolean
+  heading: boolean
+  value: string[]
+  /** blank lines seen since the last value line: the value's, or the body's once the next line says the value ended */
+  held: number
+  /** the value is a list under an empty field line, which runs on over blank lines between its items */
+  list: boolean
+}
+
+/**
+ * Whether a line after a field's value so far still belongs to it. A line right after it does. After a blank line only
+ * a list under an empty field line does (or, under a heading, its first block), so the prose after a field is body.
+ */
+function continues(f: OpenField, line: string): boolean {
+  if (!f.held) return true
+  if (!f.value.length) return f.heading || LIST_ITEM.test(line)
+  return f.list && LIST_ITEM.test(line)
+}
 
 /** Each file into a ticket, or a reason it was skipped. */
 export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[]; skipped: SkippedFile[] } {
@@ -63,11 +107,13 @@ export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[];
   const skipped: SkippedFile[] = []
   for (const f of files) {
     const lines = f.text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')
-    const h = lines.findIndex((l) => HEADING.test(l))
+    const h = lines.findIndex((l) => HEADING.test(l) && !fieldAt(l))
     const heading = h < 0 ? '' : HEADING.exec(lines[h])![1]
-    const numbered = NUMBERED.exec(heading)
-    const title = (numbered ? numbered[2] : heading).trim()
     const fromName = /^\d{1,6}/.exec(f.name)
+    const numbered = NUMBERED.exec(heading)
+    const spaced = !numbered && fromName ? SPACED.exec(heading) : null
+    const own = spaced && Number(spaced[1]) === Number(fromName![0]) ? spaced[2] : undefined
+    const title = cleanLine(numbered ? numbered[2] : (own ?? heading), Number.MAX_SAFE_INTEGER)
     const n = fromName ? Number(fromName[0]) : numbered ? Number(numbered[1]) : NaN
     if (Number.isNaN(n)) {
       skipped.push({ file: f.name, why: 'no ticket number in the file name (01-…) or the heading (# 01: …)' })
@@ -82,71 +128,153 @@ export function parseTickets(files: readonly TicketFile[]): { tickets: Ticket[];
       skipped.push({ file: f.name, why: `number ${pad(n)} is taken by ${taken.file}` })
       continue
     }
-    // a field's value runs until the next field, checkbox or heading: a Blocked by list on the lines below is one value
     const body: string[] = []
-    const blocked: string[] = []
-    let into: string[] | undefined
+    let blocked: string[] | undefined
+    let open: OpenField | undefined
+    const close = (): void => {
+      if (open?.blocked) blocked = [...(blocked ?? []), ...open.value]
+      for (let k = 0; k < (open?.held ?? 0); k++) body.push('')
+      open = undefined
+    }
     lines.forEach((line, i) => {
       if (i === h) return
-      const field = FIELD.exec(line)
-      if (field) {
-        const label = field[1].toLowerCase().replace(/\s+/g, ' ')
-        into = label === 'blocked by' ? blocked : label === 'status' ? [] : undefined
-        if (into) into.push(field[2])
+      const field = fieldAt(line)
+      if (field && field.kind !== 'other') {
+        close()
+        open = { blocked: field.kind === 'blocked by', heading: field.heading, value: field.rest ? [field.rest] : [], held: 0, list: false }
+        if (open.blocked) blocked ??= []
+      } else if (!line.trim()) {
+        if (open) open.held++
         else body.push(line)
-      } else if (CHECKBOX.test(line) || HEADING.test(line)) {
-        into = undefined
+      } else if (open && !field && !HEADING.test(line) && !CHECKBOX.test(line) && continues(open, line)) {
+        if (!open.value.length) open.list = LIST_ITEM.test(line)
+        else for (; open.held; open.held--) open.value.push('')
+        open.held = 0
+        open.value.push(line)
+      } else {
+        close()
         body.push(line)
-      } else (into ?? body).push(line)
+      }
     })
-    tickets.push({ n, file: f.name, title, body: body.join('\n').replace(/\n{3,}/g, '\n\n').trim(), blockedText: blocked.join('\n').trim() })
+    close()
+    tickets.push({ n, file: f.name, title, body: body.join('\n').replace(/\n{3,}/g, '\n\n').trim(), blockedText: blocked?.join('\n').trim() })
   }
   return { tickets, skipped }
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const NUMBER = /(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu
-const RANGE = /(?<![\p{L}\p{N}])(\d{1,6})\s*(?:-|–|—|\.\.)\s*(\d{1,6})(?![\p{L}\p{N}])/gu
+/** How much of a Blocked by value is read: a list of blockers fits many times over, and the cost stays bounded. */
+const BLOCKED_READ_MAX = 2000
+const NONE = /^[\s"'`“”‘’([*_+•-]*(?:none|n\/a)\b/i
+// what may come before an item's reference: space, a bullet, quotes, brackets, emphasis
+const LEAD = /[\s"'`“”‘’«»()[\]{}<>*_+•·-]*/y
+// a ticket number at an item's start, after #, "ticket" or "issue" or not, or a range of them: 01, #1, Ticket 02, 01-03, 01 through 03, tickets 1 to 3
+const REF = /(?:(?:tickets?|issues?)\s*#?\s*|#\s*)?(\d{1,6})(?:\s*(?:-|–|—|\.\.|to\b|through\b)\s*#?(\d{1,6}))?(?![\p{L}\p{N}])/iuy
+const SEPARATOR = /[,;]|(?<![\p{L}\p{N}])and(?![\p{L}\p{N}])/giu
+// 1. 2. 3. as markers, never 01.: a leading zero is how a ticket number is written
+const LIST_MARKER = /^\s*([1-9]\d{0,2})[.)]\s+/
+const BOUNDARY = /^(?![\p{L}\p{N}])/u
 
-/** The ticket numbers a ticket's Blocked by names: titles first (their own digits are no numbers), then numbers and ranges. */
-function resolveBlockers(t: Ticket, all: readonly Ticket[]): { blockers: number[]; warnings: string[] } {
-  if (!t.blockedText || NONE.test(t.blockedText)) return { blockers: [], warnings: [] }
+interface TitleNode {
+  next: Map<string, TitleNode>
+  n?: number
+}
+
+/** What a set's Blocked by values are read against: its ticket numbers, sorted, and its titles in a trie (lower case). */
+interface TicketIndex {
+  known: ReadonlySet<number>
+  numbers: readonly number[]
+  titles: TitleNode
+}
+
+function indexTickets(tickets: readonly Ticket[]): TicketIndex {
+  const titles: TitleNode = { next: new Map() }
+  for (const t of tickets) {
+    const title = t.title.toLowerCase()
+    if (title.length > BLOCKED_READ_MAX) continue
+    let node = titles
+    for (const ch of title) {
+      let child = node.next.get(ch)
+      if (!child) node.next.set(ch, (child = { next: new Map() }))
+      node = child
+    }
+    node.n ??= t.n
+  }
+  const known = new Set(tickets.map((t) => t.n))
+  return { known, numbers: [...known].sort((a, b) => a - b), titles }
+}
+
+/** The longest title `s` starts with at `at` that no letter or digit follows: one walk down the trie. */
+function titleAt(s: string, at: number, root: TitleNode): { n: number; end: number } | undefined {
+  let found: { n: number; end: number } | undefined
+  let node: TitleNode | undefined = root
+  for (let i = at; i < s.length; ) {
+    const ch = String.fromCodePoint(s.codePointAt(i)!)
+    node = node.next.get(ch)
+    if (!node) break
+    i += ch.length
+    if (node.n !== undefined && BOUNDARY.test(s.slice(i, i + 2))) found = { n: node.n, end: i }
+  }
+  return found
+}
+
+/**
+ * The tickets a ticket's Blocked by names. Each line, split at , ; and "and", is an item, and an item is a reference only
+ * by how it starts: a ticket number or a range of them, else another ticket's whole title. What follows in the item is
+ * prose. One pass over at most BLOCKED_READ_MAX characters, whatever the number of tickets.
+ */
+function resolveBlockers(t: Ticket, index: TicketIndex): { blockers: number[]; warnings: string[] } {
+  if (t.blockedText === undefined) return { blockers: [], warnings: [`${t.file}: no Blocked by field (no edge)`] }
   const found = new Set<number>()
   const unknown = new Set<string>()
   let self = false
   const refer = (n: number, raw: string): void => {
     if (n === t.n) self = true
-    else if (all.some((o) => o.n === n)) found.add(n)
-    else unknown.add(cleanLine(raw, 12))
+    else if (index.known.has(n)) found.add(n)
+    else unknown.add(raw)
   }
-  // longest first, so a title inside a longer one is not taken from it
-  const titles = [...all].sort((a, b) => b.title.length - a.title.length).map((o) => ({ o, re: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(o.title)}(?![\\p{L}\\p{N}])`, 'giu') }))
-  let text = t.blockedText
-    .split('\n')
-    .map((line) => {
-      let rest = line
-      for (const { o, re } of titles) {
-        const next = rest.replace(re, ' ')
-        if (next === rest) continue
-        rest = next
-        refer(o.n, o.title)
+  const lines = t.blockedText.slice(0, BLOCKED_READ_MAX).toLowerCase().split('\n').filter((l) => l.trim())
+  // every line an ordered list item numbered 1, 2, 3 …: those numbers are the list's, not tickets
+  const markers = lines.map((l) => LIST_MARKER.exec(l))
+  const listed = markers.every((m, i) => m && Number(m[1]) === i + 1)
+  lines.forEach((full, i) => {
+    const line = listed ? full.slice(markers[i]![0].length) : full
+    for (let at = 0; at < line.length; ) {
+      LEAD.lastIndex = at
+      LEAD.exec(line)
+      at = LEAD.lastIndex
+      REF.lastIndex = at
+      const ref = REF.exec(line)
+      let end = at
+      if (ref) {
+        end = REF.lastIndex
+        const a = Number(ref[1])
+        const b = ref[2] === undefined ? NaN : Number(ref[2])
+        if (index.known.has(a) && index.known.has(b)) {
+          const [lo, hi] = a < b ? [a, b] : [b, a]
+          for (const n of index.numbers) if (n >= lo && n <= hi) refer(n, String(n))
+        } else {
+          // not a range between two tickets: the first number is the reference, an unknown second one is still said
+          refer(a, ref[1])
+          if (ref[2] !== undefined && !index.known.has(b)) unknown.add(ref[2])
+        }
+      } else {
+        const title = titleAt(line, at, index.titles)
+        if (title) {
+          refer(title.n, '')
+          end = title.end
+        }
       }
-      // "1. 02: API": an ordered list's own number is no ticket when the item names one another way
-      const marker = /^\s*\d{1,3}[.)]\s+/.exec(rest)
-      return marker && (rest !== line || /\d/.test(rest.slice(marker[0].length))) ? rest.slice(marker[0].length) : rest
-    })
-    .join('\n')
-  // 01-03 between two ticket numbers is every ticket from 01 to 03; any other pair of numbers counts one by one
-  text = text.replace(RANGE, (m, a: string, b: string) => {
-    if (!all.some((o) => o.n === Number(a)) || !all.some((o) => o.n === Number(b))) return m
-    const [lo, hi] = [Math.min(Number(a), Number(b)), Math.max(Number(a), Number(b))]
-    for (const o of all) if (o.n >= lo && o.n <= hi) refer(o.n, String(o.n))
-    return ' '
+      SEPARATOR.lastIndex = end
+      if (!SEPARATOR.exec(line)) break
+      at = SEPARATOR.lastIndex
+    }
   })
-  for (const m of text.matchAll(NUMBER)) refer(Number(m[0]), m[0])
   const warnings: string[] = []
   if (unknown.size) warnings.push(`${t.file}: Blocked by names ${[...unknown].join(', ')}, which ${unknown.size === 1 ? 'is no ticket' : 'are no tickets'} of this set (no edge)`)
   if (self) warnings.push(`${t.file}: Blocked by names the ticket itself (no edge)`)
+  if (!found.size && !unknown.size && !self && t.blockedText && !NONE.test(t.blockedText)) {
+    warnings.push(`${t.file}: no blocker recognised in Blocked by "${cleanLine(t.blockedText, 80)}" (no edge)`)
+  }
   return { blockers: [...found].sort((a, b) => a - b), warnings }
 }
 
@@ -206,8 +334,9 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
   if (!tickets.length) return { ok: false, error: `no ticket could be read in ${set.feature}${skipped.length ? `: ${skipped.slice(0, 5).map((s) => `${s.file} (${s.why})`).join('; ')}` : ''}` }
   const warnings: string[] = []
   const edges = new Map<number, number[]>()
+  const index = indexTickets(tickets)
   for (const t of tickets) {
-    const r = resolveBlockers(t, tickets)
+    const r = resolveBlockers(t, index)
     edges.set(t.n, r.blockers)
     warnings.push(...r.warnings)
   }
@@ -224,7 +353,7 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
     const key = `${prefix}${t.n}`
     const blockers = edges.get(t.n)!
     // the resolved edges count too: a blocker whose file appears later changes what the same text means
-    const ticketHash = hash([t.title, t.body, t.blockedText, blockers.join(',')].join('\0'))
+    const ticketHash = hash([t.title, t.body, t.blockedText ?? '', blockers.join(',')].join('\0'))
     const existing = d.tasks.find((x) => x.ticket === key)
     if (existing && (existing.state === 'done' || existing.state === 'dropped' || existing.ticketHash === ticketHash)) {
       unchanged.push(existing)
@@ -232,7 +361,7 @@ export function importTickets(data: LedgerData, set: TicketSet, by: string, now 
       continue
     }
     const title = cleanLine(t.title, TITLE_MAX)
-    if (cleanLine(t.title, Number.MAX_SAFE_INTEGER).length > TITLE_MAX) warnings.push(`${t.file}: title cut to ${TITLE_MAX} characters`)
+    if (t.title.length > TITLE_MAX) warnings.push(`${t.file}: title cut to ${TITLE_MAX} characters`)
     const { detail, cut } = ticketDetail(t, set.where)
     if (cut) warnings.push(`${t.file}: body cut to fit a task's detail (the file has all of it)`)
     const deps = blockers.map((n) => ids.get(n)!)

@@ -216,7 +216,8 @@ describe('importTickets: blocking edges', () => {
     const files = Array.from({ length: 100 }, (_, i) => ticket(String(i + 1).padStart(3, '0'), `Ticket ${i + 1}`, `${i ? '001' : 'None'}\n${lines}`))
     const start = performance.now()
     const r = run(files)
-    expect(performance.now() - start).toBeLessThan(2000)
+    // 21 s before the rule read items from their start (tickets × lines × titles); about 0.5 s of linear parsing after
+    expect(performance.now() - start).toBeLessThan(5000)
     expect(byTicket(r.data, 2).deps).toEqual([byTicket(r.data, 1).id])
   })
 

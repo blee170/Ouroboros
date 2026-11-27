@@ -54,6 +54,23 @@ describe('findTicketSets / readTicketFiles', () => {
     if (linked) expect(read.files.some((f) => f.name === '05-link.md')).toBe(false)
   })
 
+  it('a .scratch or issues folder that links out of the base is no set; a link that stays inside it is', () => {
+    const outside = tmp()
+    file(join(outside, 'feat', 'issues', '01-x.md'), ticket('01', 'X'))
+    // a junction needs no rights on Windows (elsewhere the type is ignored and it is a plain symlink)
+    const atScratch = tmp()
+    symlinkSync(outside, join(atScratch, '.scratch'), 'junction')
+    expect(findTicketSets(atScratch)).toEqual([])
+    const atIssues = tmp()
+    mkdirSync(join(atIssues, '.scratch', 'feat'), { recursive: true })
+    symlinkSync(join(outside, 'feat', 'issues'), join(atIssues, '.scratch', 'feat', 'issues'), 'junction')
+    expect(findTicketSets(atIssues)).toEqual([])
+    const inside = tmp()
+    file(join(inside, 'kept', 'feat', 'issues', '01-y.md'), ticket('01', 'Y'))
+    symlinkSync(join(inside, 'kept'), join(inside, '.scratch'), 'junction')
+    expect(findTicketSets(inside)).toEqual([{ feature: 'feat', dir: join(inside, '.scratch', 'feat', 'issues'), count: 1 }])
+  })
+
   it('reads at most 200 files and says how many it left', () => {
     const issues = join(tmp(), '.scratch', 'many', 'issues')
     for (let i = 1; i <= 203; i++) file(join(issues, `${String(i).padStart(3, '0')}-t.md`), ticket(String(i), `T${i}`))

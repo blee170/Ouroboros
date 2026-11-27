@@ -241,6 +241,9 @@ const launchOut = new Map<string, string>()
 const LAUNCH_OUT_CAP = 16_000
 /** agent cards' output after their launch, read for the shell's own prompt: a CLI that exited leaves the card on it */
 const shellWatch = new Map<string, ShellWatch>()
+/** an agent card's output went quiet on its shell's own prompt: the card says its CLI is gone without waiting for a prompt */
+const shellBackTimers = new Map<string, NodeJS.Timeout>()
+const SHELL_BACK_QUIET_MS = 3000
 /** cards whose latest launch never came up (the CLI is missing): a prompt would land in a bare shell */
 const launchFailed = new Set<string>()
 /** the owner's own words per card (what a card may relay as the owner's); in memory only */
@@ -328,14 +331,15 @@ function pastePrompt(ctx: MainContext, nodeId: string, text: string): void {
 
 /**
  * The card's CLI has exited and its live process is its shell, where a prompt would run as a command: nothing is
- * typed. Marked like a CLI that never started (a Restart, a hook or a new inbox clears it).
+ * typed. Marked like a CLI that never started (a Restart, a hook or a new inbox clears it). `outcome` ends the log line:
+ * what became of what the caller had.
  */
-function shellOnly(s: WindowSession, nodeId: string, seen: string): void {
+function shellOnly(s: WindowSession, nodeId: string, seen: string, outcome = 'the prompt is dropped, nothing typed'): void {
   const engine = s.board.nodes.get(nodeId)?.data.engine ?? 'claude'
   const cli = engine === 'claude' ? 'Claude Code' : engine
   launchFailed.add(nodeId)
   dropWake(nodeId, `${cli} exited`)
-  log(`${seen}; the prompt is dropped, nothing typed`)
+  log(`${seen}; ${outcome}`)
   if (s.board.nodes.has(nodeId)) s.board.setStatus(nodeId, { status: 'needs-you', statusDetail: `failed: ${cli} is no longer running in this card (only its shell is). Restart the card.` })
 }
 
@@ -2856,16 +2860,34 @@ function checkInterrupt(s: WindowSession, nodeId: string, data: string): void {
 }
 
 /**
- * Read an agent card's output for its shell's own prompt (sendPrompt then types nothing). A card still starting is the
- * launch watch's, and what the process its launch replaced printed meanwhile is forgotten.
+ * Read an agent card's output for its shell's own prompt (sendPrompt then types nothing, and three quiet seconds on it
+ * mark the card). A card still starting is the launch watch's, and what the process its launch replaced printed
+ * meanwhile is forgotten.
  */
-function noteCardOutput(s: WindowSession, nodeId: string, data: string): void {
+function noteCardOutput(ctx: MainContext, s: WindowSession, nodeId: string, data: string): void {
   const n = s.board.nodes.get(nodeId)
   if (!n || (n.data.kind !== 'claude' && n.data.kind !== 'conductor')) return
+  // any output ends the quiet; it starts again below while the terminal still shows the shell
+  clearTimeout(shellBackTimers.get(nodeId))
+  shellBackTimers.delete(nodeId)
   if (n.data.status === 'starting') return void shellWatch.delete(nodeId)
   let w = shellWatch.get(nodeId)
   if (!w) shellWatch.set(nodeId, (w = newShellWatch()))
   feedShellWatch(w, data)
+  if (!shellIsBack(w) || launchFailed.has(nodeId)) return
+  shellBackTimers.set(
+    nodeId,
+    setTimeout(() => {
+      shellBackTimers.delete(nodeId)
+      const cur = ctx.windows.forNode(nodeId)
+      const c = cur?.board.nodes.get(nodeId)
+      // a card starting or answering its CLI's trust question is the launch watch's; ended is a CLI the app knows
+      // stopped (the owner's own /exit is not a card that needs them)
+      if (!cur || !c || c.data.asleep || c.data.status === 'starting' || c.data.status === 'ended' || trustAsked.has(nodeId)) return
+      if (!ctx.ptys.isAlive(nodeId) || launchFailed.has(nodeId) || !shellIsBack(shellWatch.get(nodeId))) return
+      shellOnly(cur, nodeId, `quiet: ${nodeId} has shown its shell's own prompt for ${SHELL_BACK_QUIET_MS / 1000} s`, 'marked with no prompt waiting, nothing typed')
+    }, SHELL_BACK_QUIET_MS)
+  )
 }
 
 const HELD_ERROR = 'held: the board file was changed outside Ouroboros. Review the change in the banner above the board.'
@@ -2884,7 +2906,7 @@ export function registerIpc(ctx: MainContext): void {
     checkInterrupt(s, nodeId, data)
     ptyOut.push(s, nodeId, data)
     watchCommandOutput(s, nodeId, data)
-    noteCardOutput(s, nodeId, data)
+    noteCardOutput(ctx, s, nodeId, data)
     const n = board.nodes.get(nodeId)
     // a card still answering its CLI's trust question is watched the same way: the answer makes it ready, or exits
     if (n && (n.data.kind === 'claude' || n.data.kind === 'conductor') && (n.data.status === 'starting' || trustAsked.has(nodeId))) {
@@ -2981,6 +3003,8 @@ export function registerIpc(ctx: MainContext): void {
     launchCommands.delete(nodeId)
     clearTimeout(exitChecks.get(nodeId))
     exitChecks.delete(nodeId)
+    clearTimeout(shellBackTimers.get(nodeId))
+    shellBackTimers.delete(nodeId)
     const s = ctx.windows.forNode(nodeId)
     endCardSubagents(s, nodeId)
     const ended = s?.board.nodes.get(nodeId)

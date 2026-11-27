@@ -2872,7 +2872,12 @@ function noteCardOutput(ctx: MainContext, s: WindowSession, nodeId: string, data
   shellBackTimers.delete(nodeId)
   if (n.data.status === 'starting') return void shellWatch.delete(nodeId)
   let w = shellWatch.get(nodeId)
-  if (!w) shellWatch.set(nodeId, (w = newShellWatch()))
+  if (!w) {
+    // a launch that failed showed the shell's prompt while starting, which no watch saw: the card is not read until it
+    // reports (a hook, an inbox), and pty.write refuses it on that alone
+    if (launchFailed.has(nodeId)) return
+    shellWatch.set(nodeId, (w = newShellWatch()))
+  }
   feedShellWatch(w, data)
   if (!shellIsBack(w) || launchFailed.has(nodeId)) return
   shellBackTimers.set(
@@ -3052,6 +3057,8 @@ export function registerIpc(ctx: MainContext): void {
       if (s && !launchFailed.has(nodeId)) shellOnly(s, nodeId, `write: text from the app for ${nodeId} while its terminal shows the shell's own prompt`)
       return
     }
+    // a CLI that never came up (its shell's prompt came while the card was starting): marked already, nothing typed
+    if (typeof nodeId === 'string' && launchFailed.has(nodeId) && !shellWatch.has(nodeId)) return
     if (typeof data === 'string' && isInterruptKey(data)) watchInterrupt(ctx, nodeId)
     lastInputAt.set(nodeId, Date.now())
     // written by the app, not typed: the line on the card's keyboard is no longer known

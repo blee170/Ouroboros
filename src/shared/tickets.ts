@@ -119,14 +119,23 @@ function resolveBlockers(t: Ticket, all: readonly Ticket[]): { blockers: number[
     else if (all.some((o) => o.n === n)) found.add(n)
     else unknown.add(cleanLine(raw, 12))
   }
-  let text = t.blockedText
   // longest first, so a title inside a longer one is not taken from it
-  for (const o of [...all].sort((a, b) => b.title.length - a.title.length)) {
-    const next = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(o.title)}(?![\\p{L}\\p{N}])`, 'giu'), ' ')
-    if (next === text) continue
-    text = next
-    refer(o.n, o.title)
-  }
+  const titles = [...all].sort((a, b) => b.title.length - a.title.length).map((o) => ({ o, re: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(o.title)}(?![\\p{L}\\p{N}])`, 'giu') }))
+  let text = t.blockedText
+    .split('\n')
+    .map((line) => {
+      let rest = line
+      for (const { o, re } of titles) {
+        const next = rest.replace(re, ' ')
+        if (next === rest) continue
+        rest = next
+        refer(o.n, o.title)
+      }
+      // "1. 02: API": an ordered list's own number is no ticket when the item names one another way
+      const marker = /^\s*\d{1,3}[.)]\s+/.exec(rest)
+      return marker && (rest !== line || /\d/.test(rest.slice(marker[0].length))) ? rest.slice(marker[0].length) : rest
+    })
+    .join('\n')
   // 01-03 between two ticket numbers is every ticket from 01 to 03; any other pair of numbers counts one by one
   text = text.replace(RANGE, (m, a: string, b: string) => {
     if (!all.some((o) => o.n === Number(a)) || !all.some((o) => o.n === Number(b))) return m

@@ -109,7 +109,12 @@ describe('importTickets: blocking edges', () => {
     ['\n- 01: Add schema\n- 02: API', ['f#1', 'f#2']],
     ['01-03', ['f#1', 'f#2', 'f#3']],
     ['add SCHEMA', ['f#1']],
-    ['the OAuth2 login work', ['f#3']]
+    ['the OAuth2 login work', ['f#3']],
+    // an ordered list's own numbers are no tickets when the item names one; a bare "NN." still is one
+    ['\n1. 02: API\n2. 03', ['f#2', 'f#3']],
+    ['\n1. API\n2. OAuth2 login', ['f#2', 'f#3']],
+    ['02. after the API shape is agreed', ['f#2']],
+    ['01. needs the data first', ['f#1']]
   ])('%j', (blocked, deps) => {
     expect(blockersOf(blocked)).toEqual({ deps, warnings: [] })
   })

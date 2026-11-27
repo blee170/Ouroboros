@@ -79,7 +79,7 @@ import { cardGitHubEnv, claudeConfigDirOf, claudeEnvKeysToStrip, claudeLoginFrom
 import { readWorkspace, saveLedger, saveWorkspace, UserStore, WORKSPACE_FILE } from './workspace-store'
 import type { BoardTrust } from './board-trust'
 import { Ledger } from './ledger'
-import { importTicketsFor } from './tickets'
+import { importTicketsFor, ticketSetsOn } from './tickets'
 import { DEFAULT_STALL_MINUTES, newWatchdogState, watchdogReports } from '@shared/watchdog'
 import type { UsageMonitor } from './usage'
 import { OWNER, cleanLine, cleanText, formatTasks, toApiResult, type Task, type TaskInput, type TaskPatch } from '@shared/ledger'
@@ -3539,6 +3539,16 @@ export function registerIpc(ctx: MainContext): void {
   ipcMain.handle(IPC.tasksOwner, (e, id: unknown, choice: unknown, text: unknown, shownAt: unknown) => {
     const s = sessionOf(e)
     return s && typeof id === 'string' ? ownerAnswerTask(s, id, choice, text, shownAt) : { ok: false, error: 'no window' }
+  })
+  ipcMain.handle(IPC.tasksTicketSets, (e) => {
+    const s = sessionOf(e)
+    return s ? ticketSetsOn(s.board) : []
+  })
+  // no caller card: the tasks are the tickets', since the owner pressed the button but a model wrote the text
+  ipcMain.handle(IPC.tasksImportTickets, (e, feature: unknown, cardId: unknown) => {
+    const s = sessionOf(e)
+    if (!s || typeof feature !== 'string') return { ok: false, error: 'no window' }
+    return s.api.ticketsImport({ feature, agent_id: typeof cardId === 'string' && cardId ? cardId : undefined }, undefined)
   })
   // Ctrl+V in a terminal card: xterm would send ^V to the CLI and no DOM paste event would fire, so the
   // renderer asks for the clipboard here (Electron reads Windows bitmaps reliably)

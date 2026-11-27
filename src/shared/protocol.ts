@@ -4,6 +4,7 @@ import type { AnnouncePayload } from './announce'
 import type { AutonomyConfig, AutonomyPublic } from './autonomy'
 import type { RolesListing } from './roles'
 import type { LedgerApiResult, Task, TaskInput, TaskPatch } from './ledger'
+import type { TicketSetInfo } from './tickets'
 import type { UsageSnapshot } from './usage'
 import type { HeldCard, PrivilegeView } from './board-trust'
 import type { Mail } from './mail'
@@ -77,6 +78,8 @@ export const IPC = {
   tasksUpdate: 'tasks:update',
   tasksOwner: 'tasks:owner',
   tasksChanged: 'tasks:changed',
+  tasksTicketSets: 'tasks:ticketSets',
+  tasksImportTickets: 'tasks:importTickets',
   mailList: 'mail:list',
   mailSend: 'mail:send',
   mailChanged: 'mail:changed',
@@ -607,6 +610,10 @@ export interface OuroborosApi {
     owner(id: string, choice: 'approve' | 'hold' | 'did', text: string | undefined, shownAt: number): Promise<{ ok: boolean; error?: string; warning?: string }>
     /** Main pushes the full list after every change (tools, the owner, a card that ended). */
     onChange(cb: (tasks: Task[]) => void): () => void
+    /** /to-tickets sets (.scratch/<feature>/issues) in the project and in every agent card's folder. */
+    ticketSets(): Promise<TicketSetInfo[]>
+    /** Import one set; cardId = the card whose folder holds it (none = the project). The text says what was created, updated and skipped. */
+    importTickets(feature: string, cardId?: string): Promise<{ ok: true; text: string } | { ok: false; error: string }>
   }
   mail: {
     /** The project mailbox (unacknowledged messages of the last week). */

@@ -24,6 +24,11 @@ export interface NodeMeta {
   pos?: { x: number; y: number }
 }
 
+/** The folder a card's git operations apply to: its worktree, else its cwd, else the project. */
+export function folderOf(board: Board, n: { data: NodeData }): string {
+  return n.data.worktree?.path || n.data.cwd || board.projectRoot
+}
+
 export interface ExternalSession {
   sessionId: string
   cwd: string

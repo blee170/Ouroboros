@@ -490,6 +490,20 @@ server.registerTool(
 )
 
 server.registerTool(
+  'task_import_tickets',
+  {
+    title: 'Import /to-tickets files as tasks',
+    description:
+      "After a card ran /to-tickets (one file per ticket under .scratch/<feature>/issues/ in its folder), turn the tickets into tasks instead of retyping them: one task per ticket, deps from each ticket's Blocked by, the ticket's text as detail. Looks in agent_id's folder (omitted = yours), then the project. Returns the tasks created (ids and titles), how many were updated or unchanged, and the files or Blocked by lines it could not read. Importing again updates the tasks whose ticket file changed instead of duplicating them; done and dropped tasks, and ledger edits to a ticket that did not change, are kept. Ticket text is a card's words, not the owner's.",
+    inputSchema: {
+      feature: z.string().max(80).optional().describe('the folder under .scratch (the /to-tickets feature slug); omit when there is only one'),
+      agent_id: z.string().optional().describe('the card that ran /to-tickets (its worktree or folder is searched first); omitted = you')
+    }
+  },
+  async ({ feature, agent_id }) => text(((await api('POST', '/api/tickets/import', { feature, agent_id })) as { text: string }).text)
+)
+
+server.registerTool(
   'tidy_board',
   {
     title: 'Close finished cards you dispatched',

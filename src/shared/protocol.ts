@@ -4,13 +4,14 @@ import type { AnnouncePayload } from './announce'
 import type { AutonomyConfig, AutonomyPublic } from './autonomy'
 import type { RolesListing } from './roles'
 import type { LedgerApiResult, Task, TaskInput, TaskPatch } from './ledger'
+import type { TicketSetInfo } from './tickets'
 import type { UsageSnapshot } from './usage'
 import type { HeldCard, PrivilegeView } from './board-trust'
 import type { Mail } from './mail'
 import type { Approval } from './gate'
 import type { Decision } from './decisions'
 import type { Routine, RoutineInput } from './routines'
-import type { ChatRead } from './chat'
+import type { AcceptsAnswer, ChatRead } from './chat'
 import type { GrokBotView, GrokHandoff } from './grokbot'
 import type { ActivitySummary, EditTurn, SubagentRun, TouchedFile } from './activity'
 import type { CompatView } from './cli-watch'
@@ -52,6 +53,7 @@ export const IPC = {
   ptyKill: 'pty:kill',
   ptyAttach: 'pty:attach',
   ptyPasteImage: 'pty:pasteImage',
+  ptyAccepts: 'pty:accepts',
   claudeLaunch: 'claude:launch',
   boardSync: 'board:sync',
   boardSelected: 'board:selected',
@@ -76,6 +78,8 @@ export const IPC = {
   tasksUpdate: 'tasks:update',
   tasksOwner: 'tasks:owner',
   tasksChanged: 'tasks:changed',
+  tasksTicketSets: 'tasks:ticketSets',
+  tasksImportTickets: 'tasks:importTickets',
   mailList: 'mail:list',
   mailSend: 'mail:send',
   mailChanged: 'mail:changed',
@@ -443,6 +447,8 @@ export interface OuroborosApi {
      * clipboard and the card gets Claude Code's own paste key (Alt+V). Resolves once the chip shows.
      */
     pasteImage(nodeId: string, path: string): Promise<{ ok: boolean; error?: string }>
+    /** May the app type text into this card? No when its CLI is not running (only its shell is), with why. */
+    accepts(nodeId: string): Promise<AcceptsAnswer>
     /** one card's terminal output (batched per card by main) */
     onData(nodeId: string, cb: (data: string) => void): () => void
     onExit(cb: (nodeId: string, code: number) => void): () => void
@@ -604,6 +610,10 @@ export interface OuroborosApi {
     owner(id: string, choice: 'approve' | 'hold' | 'did', text: string | undefined, shownAt: number): Promise<{ ok: boolean; error?: string; warning?: string }>
     /** Main pushes the full list after every change (tools, the owner, a card that ended). */
     onChange(cb: (tasks: Task[]) => void): () => void
+    /** /to-tickets sets (.scratch/<feature>/issues) in the project and in every agent card's folder. */
+    ticketSets(): Promise<TicketSetInfo[]>
+    /** Import one set; cardId = the card whose folder holds it (none = the project). The text says what was created, updated and skipped. */
+    importTickets(feature: string, cardId?: string): Promise<{ ok: true; text: string } | { ok: false; error: string }>
   }
   mail: {
     /** The project mailbox (unacknowledged messages of the last week). */

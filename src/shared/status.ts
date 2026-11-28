@@ -91,8 +91,9 @@ export function reduceHook(prev: AgentStatus | undefined, event: HookEvent, prev
       // "failed:" marks a turn that ended in an error (API failure, usage limit): the toast and the sidebar say so
       return { status: 'needs-you', statusDetail: `failed: ${stopFailureText(event) ?? 'turn failed (API error)'}`, sessionId }
     case 'SessionEnd':
-      // /clear ends the old conversation, but the CLI stays open and ready for the next prompt
+      // /clear ends the old conversation and /resume leaves it for another, but the CLI stays open and ready for the next prompt
       if (event.reason === 'clear') return { status: 'idle', statusDetail: 'cleared', sessionId }
+      if (event.reason === 'resume') return { status: 'idle', statusDetail: 'resumed', sessionId }
       return { status: 'ended', statusDetail: 'session ended', sessionId }
     default:
       return null
@@ -120,10 +121,15 @@ export const STATUS_COLOR: Record<AgentStatus, string> = {
 
 // eslint-disable-next-line no-control-regex
 const stripAnsi = (s: string): string => s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+/** a cursor move forward (ESC[<n>C): a TUI draws the blanks between words that way */
+// eslint-disable-next-line no-control-regex
+const FORWARD = /\u001b\[(\d*)C/g
+const FORWARD_CAP = 200
 
 /** True when a chunk of terminal output shows the Claude Code TUI is up (fallback when SessionStart hooks do not arrive). */
 export function detectClaudeReady(chunk: string): boolean {
-  return /Claude Code v\d|\? for shortcuts|Try "|auto mode on|accept edits on|plan mode on|OpenAI Codex|Tips for getting started|Type your message/i.test(stripAnsi(chunk))
+  const text = stripAnsi(chunk.replace(FORWARD, (_, n: string) => ' '.repeat(Math.min(Number(n) || 1, FORWARD_CAP))))
+  return /Claude Code v\d|\? for shortcuts|Try "|auto mode on|accept edits on|plan mode on|OpenAI Codex|Tips for getting started|Type your message/i.test(text)
 }
 
 /** A "failed:" detail (StopFailure, a launch whose CLI is missing) without the marker, or undefined. */

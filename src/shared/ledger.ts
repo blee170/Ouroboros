@@ -37,6 +37,10 @@ export interface Task {
   updatedBy?: string
   createdAt: number
   updatedAt: number
+  /** `<feature>#<n>`: the /to-tickets file it was imported from (shared/tickets.ts); only an import sets it */
+  ticket?: string
+  /** hash of that ticket as last imported: a file that changed since updates the task, an unchanged one leaves it */
+  ticketHash?: string
 }
 
 export interface LedgerData {
@@ -112,6 +116,14 @@ export function cleanText(s: unknown, max: number): string {
 }
 
 const ID_RE = /^T\d{1,6}$/
+
+/** A /to-tickets set: the folder name under .scratch, one path segment. */
+export const isFeatureName = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(s) && s !== '.' && s !== '..'
+const isTicketKey = (s: unknown): s is string => {
+  const m = typeof s === 'string' ? /^(.+)#(?:0|[1-9]\d{0,5})$/.exec(s) : null
+  return Boolean(m && isFeatureName(m[1]))
+}
+const TICKET_HASH_RE = /^[0-9a-f]{8}$/
 
 function taskNumber(id: string): number {
   return ID_RE.test(id) ? Number(id.slice(1)) : 0
@@ -361,6 +373,7 @@ export function sanitizeLedger(raw: unknown): LedgerData {
   const r = raw as { tasks?: unknown; nextTaskId?: unknown } | undefined
   if (!r || !Array.isArray(r.tasks)) return out
   const seen = new Set<string>()
+  const tickets = new Set<string>()
   let max = 0
   for (const x of r.tasks as Array<Record<string, unknown>>) {
     if (!x || typeof x !== 'object') continue
@@ -390,6 +403,12 @@ export function sanitizeLedger(raw: unknown): LedgerData {
     if (state === 'blocked' && x.ownerAction) {
       const a = ownerActionInput(x.ownerAction)
       if (a.ok && a.action) t.ownerAction = { ...a.action, by: cleanLine((x.ownerAction as { by?: unknown }).by, 80) || OWNER }
+    }
+    // one task per ticket: a second one would leave an import guessing which to update
+    if (isTicketKey(x.ticket) && !tickets.has(x.ticket)) {
+      tickets.add(x.ticket)
+      t.ticket = x.ticket
+      if (typeof x.ticketHash === 'string' && TICKET_HASH_RE.test(x.ticketHash)) t.ticketHash = x.ticketHash
     }
     seen.add(id)
     max = Math.max(max, taskNumber(id))

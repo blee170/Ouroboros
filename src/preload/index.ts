@@ -21,6 +21,7 @@ const api: OuroborosApi = {
     kill: (nodeId) => ipcRenderer.invoke(IPC.ptyKill, nodeId),
     attach: (nodeId) => ipcRenderer.invoke(IPC.ptyAttach, nodeId),
     pasteImage: (nodeId, path) => ipcRenderer.invoke(IPC.ptyPasteImage, nodeId, path),
+    accepts: (nodeId) => ipcRenderer.invoke(IPC.ptyAccepts, nodeId),
     onData: (nodeId, cb) => ptyData.on(nodeId, cb),
     onExit: (cb) => on<{ nodeId: string; code: number }>(IPC.ptyExit, (p) => cb(p.nodeId, p.code))
   },
@@ -141,7 +142,9 @@ const api: OuroborosApi = {
     create: (input) => ipcRenderer.invoke(IPC.tasksCreate, input),
     update: (id, patch) => ipcRenderer.invoke(IPC.tasksUpdate, id, patch),
     owner: (id, choice, text, shownAt) => ipcRenderer.invoke(IPC.tasksOwner, id, choice, text, shownAt),
-    onChange: (cb) => on(IPC.tasksChanged, cb)
+    onChange: (cb) => on(IPC.tasksChanged, cb),
+    ticketSets: () => ipcRenderer.invoke(IPC.tasksTicketSets),
+    importTickets: (feature, cardId) => ipcRenderer.invoke(IPC.tasksImportTickets, feature, cardId)
   },
   mail: {
     list: () => ipcRenderer.invoke(IPC.mailList),

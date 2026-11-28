@@ -5,6 +5,8 @@
  * orbit of the cards and their connections, the owner's pick), Inbox (what waits on the owner) and Report tabs, and
  * a bottom sheet per card with its last reply and a message box.
  */
+import { PHONE_LIMITS } from '@shared/phone'
+import { OWNER_ACTION_LIMITS } from '@shared/owner-action'
 
 const ICONS = {
   board: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
@@ -40,6 +42,8 @@ export const PHONE_HTML = `<!doctype html>
 </nav>
 <div id="sheet" class="sheet" hidden><div class="scrim" data-close="1"></div><div class="panel glass" role="dialog" aria-modal="true"><div class="grab" data-close="1"></div><div id="sheet-body"></div></div></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+<input id="pick-photo" type="file" accept="image/*" multiple hidden>
+<input id="pick-file" type="file" multiple hidden>
 <script src="/m/app.js"></script>
 </body>
 </html>
@@ -189,8 +193,17 @@ main { padding: 14px 16px calc(100px + var(--safe-b)); max-width: 680px; margin:
 .item { border-radius: var(--r); padding: 16px; margin-bottom: 12px; }
 .kind { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .kind::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--needs); }
-.item .q { font-size: 16px; font-weight: 600; margin: 8px 0 4px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
-.item .from { color: var(--muted); font-size: 13px; }
+.item .q, .tsheet .q { font-size: 16px; font-weight: 600; margin: 8px 0 4px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+.item .from, .tsheet .from { color: var(--muted); font-size: 13px; }
+button.item { display: block; width: 100%; text-align: left; }
+.tsteps { margin: 8px 0 0; padding-left: 22px; color: #d4d4d4; }
+.tsteps li { margin: 6px 0; word-break: break-word; }
+.ttext { margin-top: 6px; color: #d4d4d4; word-break: break-word; }
+.copyhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; }
+.copyhead .label { margin-top: 0; }
+.btn.copy { flex: none; min-height: 44px; }
+/* the text to copy stays selectable: plain http often has no clipboard API */
+.copytext { margin-top: 8px; max-height: 40vh; overflow: auto; user-select: text; -webkit-user-select: text; }
 .cmd { font: 13px/1.5 'D2Coding', ui-monospace, 'SF Mono', Consolas, monospace; background: rgba(0,0,0,.35); border: 1px solid var(--glass-line); border-radius: 12px; padding: 10px 12px; margin: 10px 0 2px; white-space: pre-wrap; word-break: break-all; }
 .actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .btn { flex: 1 1 0; min-height: 48px; padding: 0 16px; border-radius: 14px; background: var(--fill); border: 1px solid var(--glass-line); font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,.06); transition: transform .1s, background .2s; }
@@ -235,6 +248,20 @@ main { padding: 14px 16px calc(100px + var(--safe-b)); max-width: 680px; margin:
 .reply { margin-top: 10px; background: rgba(0,0,0,.3); border: 1px solid var(--glass-line); border-radius: 14px; padding: 12px 14px; font-size: 14px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 42vh; overflow: auto; color: #d4d4d4; }
 .label { color: var(--faint); font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-top: 16px; }
 .note { color: var(--muted); font-size: 13px; margin-top: 12px; }
+.iconbtn { flex: none; width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; background: var(--fill); border: 1px solid var(--glass-line); box-shadow: inset 0 1px 0 rgba(255,255,255,.06); }
+.iconbtn:disabled { opacity: .45; }
+.chips { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.chips:empty { display: none; }
+.chip { display: flex; align-items: center; gap: 10px; padding: 6px 4px 6px 8px; border-radius: 14px; background: rgba(0,0,0,.3); border: 1px solid var(--glass-line); }
+.chip.failed { border-color: rgba(255,101,104,.45); }
+.chip .thumb { width: 40px; height: 40px; border-radius: 10px; flex: none; object-fit: cover; display: grid; place-items: center; background: var(--fill); color: var(--muted); }
+.chip .cb { flex: 1; min-width: 0; }
+.chip .cn { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip .cs { font-size: 12px; color: var(--muted); }
+.chip.failed .cs { color: var(--danger); }
+.chip .bar { height: 3px; border-radius: 3px; background: var(--fill2); margin-top: 5px; overflow: hidden; }
+.chip .bar i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .2s; }
+.chip .iconbtn { width: 44px; height: 44px; background: none; border: 0; box-shadow: none; color: var(--muted); }
 @keyframes up { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes fade { from { opacity: 0; } }
 
@@ -266,6 +293,12 @@ var SVG = 'http://www.w3.org/2000/svg'
 var state = { tab: 'board', board: null, json: '', sheet: null, showIdle: false, report: null, seenNeeds: -1, view: readView() }
 var drafts = {}
 var notes = {}
+/* per card, like drafts: the files picked for its next message, each uploaded at once */
+var attachments = {}
+var MAX_UPLOAD = ${PHONE_LIMITS.uploadBytes}
+var MAX_FILES = ${PHONE_LIMITS.uploadsPerMessage}
+var NOTE_CHARS = ${OWNER_ACTION_LIMITS.noteChars}
+var PASTE_CHARS = ${OWNER_ACTION_LIMITS.pasteChars}
 
 function readView() { try { var v = localStorage.getItem(VIEW_KEY); return v === 'graph' || v === 'orbit' ? v : 'list' } catch (e) { return 'list' } }
 function token() { try { return localStorage.getItem(KEY) || '' } catch (e) { return '' } }
@@ -292,7 +325,11 @@ function api(method, path, body) {
       return r.text().then(function (s) {
         var j = {}
         try { j = s ? JSON.parse(s) : {} } catch (e) {}
-        if (!r.ok) throw new Error(j.error || (r.status === 403 || r.status === 421 ? 'The PC refused this phone (network or address changed in Settings)' : 'Error ' + r.status))
+        if (!r.ok) {
+          var err = new Error(j.error || (r.status === 403 || r.status === 421 ? 'The PC refused this phone (network or address changed in Settings)' : 'Error ' + r.status))
+          err.gone = j.gone
+          throw err
+        }
         return j
       })
     })
@@ -337,7 +374,7 @@ function avatar(c) {
 }
 function needs(b) {
   if (!b) return 0
-  return (b.decisions || []).length + (b.approvals || []).length + b.cards.filter(function (c) { return c.permission }).length
+  return (b.decisions || []).length + (b.tasks || []).length + (b.approvals || []).length + b.cards.filter(function (c) { return c.permission }).length
 }
 
 /* ---------- board: list ---------- */
@@ -860,12 +897,117 @@ function drawPermission(c) {
   box.appendChild(permissionButtons(c))
   return box
 }
+/* a task that waits on the owner: the Inbox shows its ask; its steps, text to copy and check come once it is opened */
+var HEAD = { approve: 'Needs your OK', do: 'Only you can do this', unknown: 'Needs your decision' }
+var ANSWERED = { approve: 'Approved', hold: 'Put on hold', did: 'Marked done' }
+function drawTask(t) {
+  var box = glass('button', 'item')
+  box.type = 'button'
+  box.id = 'task-' + t.id
+  box.appendChild(kind('Task'))
+  box.appendChild(el('div', 'q', t.ask))
+  box.appendChild(el('div', 'from', t.title + (t.project ? ' · ' + t.project : '')))
+  box.appendChild(el('div', 'from', (HEAD[t.kind] || HEAD.unknown) + (t.limit ? ' · may spend: ' + t.limit : '') + (t.by ? ' · asked by ' + split(t.by).name : '')))
+  box.addEventListener('click', function () { openTask(t.id) })
+  return box
+}
+function onTask(id) { return state.sheet && state.sheet.kind === 'task' && state.sheet.id === id && !$('sheet').hidden }
+/* quiet: after a refused answer, whose error is on screen already; a task that waits no more just closes */
+function openTask(id, quiet) {
+  state.sheet = { kind: 'task', id: id, task: null }
+  drawTaskSheet()
+  api('GET', 'tasks/' + encodeURIComponent(id))
+    .then(function (t) { if (onTask(id)) { state.sheet.task = t; drawTaskSheet() } })
+    .catch(function (e) { if (!onTask(id)) return; closeSheet(); if (!quiet) toast(e.message, true); tick() })
+}
+/* plain http (Tailscale) has no clipboard API: the text is always selectable, a Copy button only where the phone has one */
+function copyBlock(c, i) {
+  var frag = document.createDocumentFragment()
+  var head = el('div', 'copyhead')
+  head.appendChild(el('div', 'label', c.label + ' · ' + c.text.split('\\n').length + ' lines'))
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    var b = el('button', 'btn copy', 'Copy')
+    b.type = 'button'
+    b.id = 'copy-' + i
+    b.setAttribute('aria-label', 'Copy ' + c.label)
+    b.addEventListener('click', function () {
+      navigator.clipboard.writeText(c.text).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy' }, 1500) }, function () { toast('Could not copy: press and hold the text to select it', true) })
+    })
+    head.appendChild(b)
+  }
+  frag.appendChild(head)
+  frag.appendChild(el('pre', 'cmd copytext', c.text))
+  return frag
+}
+/* the Tasks tab's box: the same words, and the same buttons for each kind */
+function drawTaskSheet() {
+  var t = state.sheet.task
+  openSheet(function (b) {
+    var box = el('div', 'tsheet')
+    b.appendChild(box)
+    if (!t) { box.appendChild(el('div', 'skeleton')); box.appendChild(el('div', 'skeleton')); return }
+    var doIt = t.kind === 'do'
+    box.appendChild(kind('Task · ' + (HEAD[t.kind] || HEAD.unknown)))
+    box.appendChild(el('div', 'q', t.ask))
+    box.appendChild(el('div', 'from', t.title + (t.project ? ' · ' + t.project : '') + (t.by ? ' · asked by ' + split(t.by).name : '')))
+    // the limit is in the card's words ("up to 63 images, about $5")
+    if (t.limit) { box.appendChild(el('div', 'label', 'Approving also allows spending')); box.appendChild(el('div', 'ttext', t.limit)) }
+    if (t.steps.length) {
+      box.appendChild(el('div', 'label', doIt ? 'What to do' : 'What happens once you approve'))
+      var ol = el('ol', 'tsteps')
+      t.steps.forEach(function (s) { ol.appendChild(el('li', '', s)) })
+      box.appendChild(ol)
+    }
+    t.copy.forEach(function (c, i) { box.appendChild(copyBlock(c, i)) })
+    if (t.check) { box.appendChild(el('div', 'label', 'How to check it worked')); box.appendChild(el('div', 'ttext', t.check)) }
+    var note = el('textarea', 'field')
+    note.id = 'task-note'
+    note.rows = 2
+    note.maxLength = doIt ? PASTE_CHARS : NOTE_CHARS
+    note.placeholder = doIt ? 'Paste what you saw (optional): the card checks it' : t.kind === 'unknown' ? 'Note, or what you saw if you did it (optional)' : 'Note for the card (optional)'
+    note.setAttribute('aria-label', 'Note for ' + t.title)
+    note.value = notes[t.id] || ''
+    note.addEventListener('input', function () { notes[t.id] = note.value })
+    box.appendChild(note)
+    var row = el('div', 'actions')
+    row.appendChild(taskButton(t, row, 'hold', 'Not now', 'btn'))
+    if (t.kind !== 'approve') row.appendChild(taskButton(t, row, 'did', doIt ? 'Done, I did it' : 'I did it myself', doIt ? 'btn primary' : 'btn'))
+    if (t.kind !== 'do') row.appendChild(taskButton(t, row, 'approve', 'Approve', 'btn primary'))
+    box.appendChild(row)
+  })
+}
+function taskButton(t, row, choice, label, cls) {
+  var b = el('button', cls, label)
+  b.type = 'button'
+  b.id = 'task-' + choice
+  b.addEventListener('click', function () {
+    var text = $('task-note') ? $('task-note').value : ''
+    // spending is approved on a screen of its own, with the limit in front of the owner
+    if (choice === 'approve' && t.limit) { confirmSheet('Approve, with spending?', 'This also allows spending: ' + t.limit, 'Approve', function () { answerTask(t, choice, text) }); return }
+    lock(row)
+    answerTask(t, choice, text)
+  })
+  return b
+}
+function answerTask(t, choice, text) {
+  api('POST', 'tasks/' + encodeURIComponent(t.id), { choice: choice, text: text.trim() || undefined, shownAt: t.updatedAt })
+    .then(function (r) {
+      delete notes[t.id]
+      if (onTask(t.id)) closeSheet()
+      toast(r.warning || ANSWERED[choice], !!r.warning)
+      tick()
+    })
+    // answered on the PC meanwhile, or changed since it was read: the server's words, then the task as it is now
+    .catch(function (e) { toast(e.message, true); tick(); openTask(t.id, true) })
+}
 function drawInbox(v, b) {
   var qs = b.decisions || []
+  var ts = b.tasks || []
   var as = b.approvals || []
   var ps = b.cards.filter(function (c) { return c.permission })
-  if (!qs.length && !as.length && !ps.length) { v.appendChild(empty('All clear', 'Nothing waits on you right now.', true)); return }
+  if (!qs.length && !ts.length && !as.length && !ps.length) { v.appendChild(empty('All clear', 'Nothing waits on you right now.', true)); return }
   qs.forEach(function (q) { v.appendChild(drawQuestion(q)) })
+  ts.forEach(function (t) { v.appendChild(drawTask(t)) })
   as.forEach(function (a) { v.appendChild(drawApproval(a)) })
   ps.forEach(function (c) { v.appendChild(drawPermission(c)) })
 }
@@ -905,6 +1047,123 @@ function drawReport(v) {
     confirmSheet('Unpair this phone?', 'You will need a new code from Settings → Phone on the PC.', 'Unpair', function () { setToken(''); state.board = null; closeSheet(); draw() }, true)
   })
   v.appendChild(unpair)
+}
+
+/* ---------- attachments: a picked file goes to the PC at once; the message carries the ids the PC gave back ---------- */
+var PATHS = {
+  photo: ['M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z', 'M9 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z', 'M21 15l-5-5L5 19'],
+  file: ['M20.5 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8'],
+  doc: ['M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M14 3v5h5'],
+  remove: ['M6 6l12 12', 'M18 6L6 18'],
+  retry: ['M20 12a8 8 0 1 1-2.3-5.7', 'M20 4v5h-5']
+}
+function icon(name) {
+  var s = sv('svg')
+  s.setAttribute('viewBox', '0 0 24 24')
+  s.setAttribute('aria-hidden', 'true')
+  PATHS[name].forEach(function (d) { var p = sv('path'); p.setAttribute('d', d); s.appendChild(p) })
+  return s
+}
+function iconButton(name, label, onTap) {
+  var b = el('button', 'iconbtn')
+  b.type = 'button'
+  b.setAttribute('aria-label', label)
+  b.appendChild(icon(name))
+  b.addEventListener('click', onTap)
+  return b
+}
+function size(n) { return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB' }
+function attached(id) { return attachments[id] || (attachments[id] = []) }
+function uploading(id) { return attached(id).some(function (a) { return a.state === 'up' }) }
+var pickFor = null
+var sendingTo = null
+/* the pickers live outside the sheet: a board redraw while the phone's picker is open must not lose the pick */
+function pick(id, input) { pickFor = id; input.value = ''; input.click() }
+function picked(e) {
+  var id = pickFor, over = false
+  if (!id) return
+  var list = attached(id)
+  Array.prototype.forEach.call(e.target.files || [], function (f) {
+    if (list.length >= MAX_FILES) { over = true; return }
+    var a = { file: f, name: f.name || 'file', size: f.size, state: 'up', progress: 0, id: null, xhr: null, error: '', thumb: '', ui: null }
+    if (/^image\\//.test(f.type)) { try { a.thumb = URL.createObjectURL(f) } catch (err) {} }
+    list.push(a)
+    upload(id, a)
+  })
+  e.target.value = ''
+  if (over) toast('At most ' + MAX_FILES + ' attachments in one message', true)
+  drawAttach(id)
+}
+function upload(id, a) {
+  a.id = null
+  a.error = ''
+  a.progress = 0
+  if (a.size > MAX_UPLOAD) { a.state = 'failed'; a.big = true; a.error = 'Too big: at most ' + size(MAX_UPLOAD); return }
+  a.state = 'up'
+  var x = new XMLHttpRequest()
+  a.xhr = x
+  x.open('POST', '/m/api/uploads')
+  x.setRequestHeader('content-type', 'application/octet-stream')
+  x.setRequestHeader('authorization', 'Bearer ' + token())
+  x.setRequestHeader('x-file-name', encodeURIComponent(a.name))
+  // progress moves the bar in place: rebuilding the chip would swallow a tap on its remove button
+  x.upload.onprogress = function (e) {
+    if (!e.lengthComputable) return
+    a.progress = e.loaded / e.total
+    if (a.ui) { a.ui.sub.textContent = size(a.size) + ' · ' + Math.round(a.progress * 100) + '%'; a.ui.fill.style.width = Math.round(a.progress * 100) + '%' }
+  }
+  x.onload = function () {
+    var j = {}
+    try { j = JSON.parse(x.responseText || '{}') } catch (err) {}
+    a.xhr = null
+    if (x.status === 200 && j.id) { a.id = j.id; a.state = 'done' } else { a.state = 'failed'; a.error = j.error || 'Upload failed (' + x.status + ')' }
+    if (x.status === 401) { setToken(''); state.board = null; closeSheet(); draw() }
+    drawAttach(id)
+  }
+  x.onerror = function () { a.xhr = null; a.state = 'failed'; a.error = 'Upload failed; check the connection and retry'; drawAttach(id) }
+  x.send(a.file)
+}
+function unattach(id, a) {
+  var list = attached(id), i = list.indexOf(a)
+  if (i >= 0) list.splice(i, 1)
+  if (a.xhr) a.xhr.abort()
+  // the PC drops a file this phone will not send (it counts toward the files a phone may have waiting)
+  if (a.id) api('DELETE', 'uploads/' + a.id).catch(function () {})
+  if (a.thumb) URL.revokeObjectURL(a.thumb)
+  drawAttach(id)
+}
+function chip(id, a) {
+  var row = el('div', 'chip' + (a.state === 'failed' ? ' failed' : ''))
+  var thumb
+  if (a.thumb) {
+    thumb = el('img', 'thumb')
+    thumb.alt = ''
+    thumb.src = a.thumb
+    // a photo the browser cannot draw (HEIC) shows the file icon instead
+    thumb.addEventListener('error', function () { var d = el('div', 'thumb'); d.appendChild(icon('doc')); if (thumb.parentNode) thumb.parentNode.replaceChild(d, thumb) })
+  } else { thumb = el('div', 'thumb'); thumb.appendChild(icon('doc')) }
+  row.appendChild(thumb)
+  var body = el('div', 'cb')
+  body.appendChild(el('div', 'cn', a.name))
+  var sub = el('div', 'cs', a.state === 'failed' ? a.error : a.state === 'up' ? size(a.size) + ' · ' + Math.round(a.progress * 100) + '%' : size(a.size))
+  body.appendChild(sub)
+  var fill = el('i')
+  if (a.state === 'up') { var bar = el('div', 'bar'); fill.style.width = Math.round(a.progress * 100) + '%'; bar.appendChild(fill); body.appendChild(bar) }
+  row.appendChild(body)
+  a.ui = { sub: sub, fill: fill }
+  if (a.state === 'failed' && !a.big) row.appendChild(iconButton('retry', 'Retry ' + a.name, function () { upload(id, a); drawAttach(id) }))
+  row.appendChild(iconButton('remove', 'Remove ' + a.name, function () { unattach(id, a) }))
+  return row
+}
+function fillChips(box, id) {
+  box.textContent = ''
+  attached(id).forEach(function (a) { box.appendChild(chip(id, a)) })
+}
+/* the open sheet's chips and Send, after an attachment changed */
+function drawAttach(id) {
+  if (!state.sheet || state.sheet.kind !== 'card' || state.sheet.id !== id || $('sheet').hidden || !$('chips')) return
+  fillChips($('chips'), id)
+  $('send').disabled = uploading(id) || sendingTo === id
 }
 
 /* ---------- sheets ---------- */
@@ -962,26 +1221,80 @@ function drawCardSheet(fresh) {
       var ta = el('textarea', 'field')
       ta.id = 'composer'
       ta.rows = 2
-      ta.placeholder = 'Message ' + split(c.title).name
+      ta.placeholder = 'Message ' + split(c.title).name + (c.wakes ? ' (it is asleep; this wakes it)' : '')
       ta.value = drafts[c.id] || ''
       ta.addEventListener('input', function () { drafts[c.id] = ta.value })
       b.appendChild(ta)
+      var chips = el('div', 'chips')
+      chips.id = 'chips'
+      fillChips(chips, c.id)
+      b.appendChild(chips)
       var row = el('div', 'actions')
+      var photo = iconButton('photo', 'Attach a photo', function () { pick(c.id, $('pick-photo')) })
+      photo.id = 'attach-photo'
+      var file = iconButton('file', 'Attach a file', function () { pick(c.id, $('pick-file')) })
+      file.id = 'attach-file'
       var sendBtn = el('button', 'btn primary', 'Send')
       sendBtn.type = 'button'
+      sendBtn.id = 'send'
+      sendBtn.disabled = uploading(c.id) || sendingTo === c.id
       sendBtn.addEventListener('click', function () {
         var text = ta.value.trim()
-        if (!text) return
+        var list = attached(c.id)
+        if ((!text && !list.length) || uploading(c.id) || sendingTo === c.id) return
+        if (list.some(function (a) { return a.state !== 'done' })) { toast('An attachment did not upload: retry or remove it', true); return }
+        var sent = list.slice()
+        var ids = sent.map(function (a) { return a.id })
+        sendingTo = c.id
         sendBtn.disabled = true
-        send('cards/' + encodeURIComponent(c.id) + '/prompt', { text: text }, 'Sent to ' + split(c.title).name).then(function (ok) {
-          sendBtn.disabled = false
-          if (ok) { drafts[c.id] = ''; ta.value = ''; ta.blur() }
-        })
+        api('POST', 'cards/' + encodeURIComponent(c.id) + '/prompt', ids.length ? { text: text, files: ids } : { text: text })
+          .then(function () {
+            toast((c.wakes ? 'Waking ' : 'Sent to ') + split(c.title).name)
+            tick()
+            // only the files this message carried: one picked while it was on its way waits for the next message
+            sent.forEach(function (a) { if (a.thumb) URL.revokeObjectURL(a.thumb) })
+            attachments[c.id] = attached(c.id).filter(function (a) { return sent.indexOf(a) < 0 })
+            drafts[c.id] = ''
+            // the sheet may have been drawn again meanwhile: clear the box on the page now
+            var box = $('composer')
+            if (box) { box.value = ''; box.blur() }
+          })
+          .catch(function (e) {
+            toast(e.message, true)
+            // files the PC no longer has (it restarted, or they waited too long) upload again from this phone
+            ;(e.gone || []).forEach(function (g) { list.forEach(function (a) { if (a.id === g) { a.id = null; a.state = 'failed'; a.error = 'Gone from the PC: tap retry' } }) })
+          })
+          .then(function () { sendingTo = null; drawAttach(c.id) })
       })
+      row.appendChild(photo)
+      row.appendChild(file)
       row.appendChild(sendBtn)
       b.appendChild(row)
-    } else if (!c.permission) b.appendChild(el('div', 'note', c.status === 'needs-you' ? 'It waits on a prompt; answer that first.' : 'This card is not running, so it cannot take a message.'))
+    } else if (!c.permission) b.appendChild(el('div', 'note', c.refusal || 'This card cannot take a message now.'))
+    if (c.restartable) b.appendChild(restartRow(c))
   })
+}
+/* what the restart does to the conversation: resumed when the PC knows the card's session, else as its launch options say */
+var RELAUNCH = {
+  resume: 'Its CLI starts again and resumes its conversation.',
+  continue: 'Its CLI starts again with --continue: the latest conversation in its folder.',
+  new: 'Its CLI starts again with a new conversation; the earlier one is not resumed.'
+}
+function restartRow(c) {
+  var row = el('div', 'actions')
+  var b = el('button', 'btn', 'Restart')
+  b.type = 'button'
+  b.id = 'restart'
+  b.addEventListener('click', function () {
+    var name = split(c.title).name
+    confirmSheet('Restart ' + name + '?', RELAUNCH[c.relaunch] || RELAUNCH.new, 'Restart', function () {
+      api('POST', 'cards/' + encodeURIComponent(c.id) + '/restart', { promptAt: c.promptAt || 0 })
+        .then(function () { toast('Restarting ' + name); tick() })
+        .catch(function (e) { toast(e.message, true); tick() })
+    })
+  })
+  row.appendChild(b)
+  return row
 }
 function lock(row) { row.querySelectorAll('button').forEach(function (x) { x.disabled = true }) }
 function empty(title, text, ok) {
@@ -1074,6 +1387,8 @@ function tick() {
 }
 Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) { t.addEventListener('click', function () { go(t.getAttribute('data-tab')) }) })
 $('sheet').addEventListener('click', function (e) { if (e.target.getAttribute && e.target.getAttribute('data-close')) closeSheet() })
+$('pick-photo').addEventListener('change', picked)
+$('pick-file').addEventListener('change', picked)
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet() })
 pairFromHash().then(function () { draw(); tick(); setInterval(tick, 3000) })
 document.addEventListener('visibilitychange', function () { if (!document.hidden) tick() })

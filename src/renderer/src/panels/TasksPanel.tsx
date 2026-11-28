@@ -4,6 +4,7 @@ import { useBoard } from '@/store/board'
 import { Icon } from '@/lib/icons'
 import { TASK_STATES, type Task, type TaskState } from '@shared/ledger'
 import { ownerNeed } from '@shared/owner-action'
+import { taskOrigin, type TicketSetInfo } from '@shared/tickets'
 import { OwnerActionBox } from './OwnerAction'
 
 const GROUPS: Array<{ state: TaskState; label: string; hint: string }> = [
@@ -27,6 +28,9 @@ export function TasksPanel() {
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [doneOpen, setDoneOpen] = useState(false)
   const [error, setError] = useState('')
+  /** the /to-tickets sets on offer while the import list is open */
+  const [ticketSets, setTicketSets] = useState<TicketSetInfo[] | null>(null)
+  const [imported, setImported] = useState('')
   const titles = useMemo(() => new Map(nodes.map((n) => [n.id, n.data.title])), [nodes])
   const byState = useMemo(() => {
     const m: Record<TaskState, Task[]> = { todo: [], doing: [], blocked: [], done: [], dropped: [] }
@@ -42,6 +46,19 @@ export function TasksPanel() {
       setTitle('')
       setError('')
     } else setError(r.error)
+  }
+  const toggleImport = async (): Promise<void> => {
+    if (ticketSets) return setTicketSets(null)
+    setImported('')
+    setError('')
+    setTicketSets(await window.ouroboros.tasks.ticketSets())
+  }
+  const importSet = async (set: TicketSetInfo): Promise<void> => {
+    const r = await window.ouroboros.tasks.importTickets(set.feature, set.cardId)
+    if (!r.ok) return setError(r.error)
+    setError('')
+    setImported(r.text)
+    setTicketSets(null)
   }
   const update = async (id: string, patch: Parameters<typeof window.ouroboros.tasks.update>[1]): Promise<boolean> => {
     const r = await window.ouroboros.tasks.update(id, patch)
@@ -87,7 +104,7 @@ export function TasksPanel() {
             {t.reason && !need && <span className={t.state === 'blocked' ? 'task-reason warn' : 'task-reason muted'}>{t.reason}</span>}
           </div>
         )}
-        {expanded && <TaskDetails task={t} creator={t.createdBy === 'owner' ? 'you' : (titles.get(t.createdBy) ?? `card ${t.createdBy}`)} onSave={(patch) => update(t.id, patch)} />}
+        {expanded && <TaskDetails task={t} origin={taskOrigin(t, titles)} onSave={(patch) => update(t.id, patch)} />}
       </li>
     )
   }
@@ -108,8 +125,26 @@ export function TasksPanel() {
         <button className="btn small" onClick={() => void add()} disabled={!title.trim()}>
           Add
         </button>
+        <button className="btn small" onClick={() => void toggleImport()} aria-expanded={ticketSets !== null} title="Turn the ticket files /to-tickets wrote into tasks">
+          Import tickets
+        </button>
       </div>
+      {ticketSets &&
+        (ticketSets.length ? (
+          <ul className="task-list task-import">
+            {ticketSets.map((s) => (
+              <li key={`${s.cardId ?? ''}/${s.feature}`}>
+                <button className="link" onClick={() => void importSet(s)} title={`Import ${s.feature} (importing again updates the tasks of tickets that changed)`}>
+                  {s.feature} · {s.count} {s.count === 1 ? 'ticket' : 'tickets'} · {s.where}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted small">No ticket files found. /to-tickets writes one file per ticket to .scratch/&lt;feature&gt;/issues/ in the folder of the card that runs it (or the project); run it in a card, then import here.</p>
+        ))}
       {error && <div className="task-error">{error}</div>}
+      {imported && <div className="task-import-reply muted small">{imported}</div>}
       {tasks.length === 0 && (
         <p className="muted small">
           No tasks yet. The Conductor fills this list as it plans (task_create), claims work for cards and marks it done; you can add tasks here too.
@@ -143,7 +178,7 @@ export function TasksPanel() {
 /** A text box tall enough for what it holds (about 36 characters a line in the side panel), 2 to 10 lines. */
 const rowsFor = (s: string): number => Math.min(10, Math.max(2, s.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 36)), 0)))
 
-function TaskDetails({ task, creator, onSave }: { task: Task; creator: string; onSave: (patch: { detail?: string; reason?: string; result?: string; state?: TaskState }) => Promise<boolean> }) {
+function TaskDetails({ task, origin, onSave }: { task: Task; origin: string; onSave: (patch: { detail?: string; reason?: string; result?: string; state?: TaskState }) => Promise<boolean> }) {
   const [detail, setDetail] = useState(task.detail ?? '')
   const [reason, setReason] = useState(task.reason ?? '')
   const [result, setResult] = useState(task.result ?? '')
@@ -186,7 +221,7 @@ function TaskDetails({ task, creator, onSave }: { task: Task; creator: string; o
         </button>
       </div>
       <div className="muted small">
-        Added by {creator} · {new Date(task.createdAt).toLocaleString()}
+        {origin} · {new Date(task.createdAt).toLocaleString()}
       </div>
     </div>
   )

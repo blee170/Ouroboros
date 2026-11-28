@@ -23,6 +23,8 @@ export interface OuroHook {
   notification_type?: string
   message?: string
   cwd?: string
+  /** Grok: the subagent an event fired in (absent in the main session) */
+  subagent_type?: string
 }
 
 /** Codex legacy `notify` payload → Ouroboros hook event (only turn completion exists there). */
@@ -77,13 +79,21 @@ export function mapGrokHook(input: Record<string, unknown>, envEvent?: string): 
   const raw = pick(input, 'hook_event_name', 'hookEventName') ?? envEvent ?? ''
   const name = raw.includes('_') ? raw.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join('') : raw
   const base = { session_id: pick(input, 'sessionId', 'session_id'), cwd: pick(input, 'cwd', 'workspaceRoot') }
+  const subagent = pick(input, 'subagentType', 'subagent_type')
   switch (name) {
     case 'SessionStart':
     case 'UserPromptSubmit':
     case 'SessionEnd':
       return { ...base, hook_event_name: name }
     case 'PreToolUse':
-      return { ...base, hook_event_name: 'PreToolUse', tool_name: pick(input, 'toolName', 'tool_name') }
+    case 'PostToolUse':
+    case 'PostToolUseFailure':
+      // a finished call also ends the permission wait its prompt began (asked, then answered or always-approved)
+      return { ...base, hook_event_name: name, tool_name: pick(input, 'toolName', 'tool_name') }
+    case 'StopCancelled':
+      // a turn that ended without completing (a declined prompt, an interrupt): idle, as Claude Code's idle prompt says.
+      // A subagent's own cancel is not the session's
+      return subagent ? null : { ...base, hook_event_name: 'Notification', notification_type: 'idle_prompt' }
     case 'Stop':
       // the reply's field is not documented; `message` is left out (a stop reason could sit there and pass as the reply)
       return { ...base, hook_event_name: 'Stop', last_assistant_message: pick(input, 'lastAssistantMessage', 'last_assistant_message', 'response') ?? '' }
@@ -93,7 +103,9 @@ export function mapGrokHook(input: Record<string, unknown>, envEvent?: string): 
     case 'Notification': {
       const t = pick(input, 'notificationType', 'notification_type') ?? ''
       const message = pick(input, 'message', 'title')
-      return { ...base, hook_event_name: 'Notification', notification_type: /permission|approv/i.test(`${t} ${message ?? ''}`) ? 'permission_prompt' : t, message }
+      // the type decides; the display text (which Grok says can change between releases) only when no type is named
+      const type = t ? (/permission|approv/i.test(t) ? 'permission_prompt' : t) : /permission|approv/i.test(message ?? '') ? 'permission_prompt' : ''
+      return { ...base, hook_event_name: 'Notification', notification_type: type, message, ...(subagent ? { subagent_type: subagent } : {}) }
     }
     default:
       return null

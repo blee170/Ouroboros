@@ -2460,6 +2460,12 @@ export function routeHook(ctx: MainContext, nodeId: string, event: HookEvent): H
   // (Codex starts its notify and does not wait). Not after SessionEnd: the CLI is ending, its prompt may already show
   if (event.hook_event_name !== 'SessionEnd') cliReported(shellWatch.get(nodeId))
   trustAsked.delete(nodeId) // its hooks run: the trust question was answered
+  // where a permission wait of another engine came from (its own session, a subagent, a session its dashboard runs): said
+  // in the log, since the card's screen may show no question at all
+  const engine = s.board.nodes.get(nodeId)?.data.engine ?? 'claude'
+  if (engine !== 'claude' && event.hook_event_name === 'Notification' && event.notification_type === 'permission_prompt') {
+    log(`hook: ${nodeId} ${engine} permission prompt "${String(event.message ?? '').slice(0, 120)}" session ${event.session_id ?? '?'}${event.subagent_type ? ` subagent ${String(event.subagent_type).slice(0, 40)}` : ''}`)
+  }
   if ((event.hook_event_name === 'PostToolUse' || event.hook_event_name === 'PostToolUseFailure') && event.tool_name === ASK_TOOL && !event.agent_id) {
     clearTimeout(handedAnswers.get(nodeId))
     handedAnswers.delete(nodeId)

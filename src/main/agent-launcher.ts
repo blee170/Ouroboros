@@ -241,7 +241,9 @@ export function buildGrokAgent(input: EngineLaunchInput): string {
   // seconds: node start-up + reading stdin + the POST (3 s timeout) can pass Grok's 5 s default
   const handler = { type: 'command', command: hookCommand, timeout: 10 }
   const hooks: Record<string, unknown[]> = {}
-  for (const ev of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'StopFailure', 'Notification', 'SessionEnd']) hooks[ev] = [{ hooks: [handler] }]
+  // PostToolUse / PostToolUseFailure / StopCancelled end a permission wait: without them a prompt Grok answered itself
+  // (or the owner answered) left the card on "needs you" until its next turn
+  for (const ev of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'StopFailure', 'StopCancelled', 'Notification', 'SessionEnd']) hooks[ev] = [{ hooks: [handler] }]
   // an agent file lists its servers by name (a map is refused)
   const mcpServers: Array<Record<string, unknown>> = [
     {

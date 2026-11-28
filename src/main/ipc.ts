@@ -246,6 +246,8 @@ const launchFailed = new Set<string>()
 const ownerWords = new OwnerWordsLog()
 /** Cards whose CLI asked whether to trust the folder (needs-you until the owner answers; the ready signals then make them idle). */
 const trustAsked = new Set<string>()
+/** Grok cards: the id of the turn the last prompt started, so a cancel reported late is told from the turn that runs */
+const lastPromptIds = new Map<string, string>()
 
 /**
  * A card parked on Claude Code's permission dialog (the Notification hook's "permission: …" detail) whose prompts go
@@ -648,6 +650,7 @@ function removeCard(ctx: MainContext, s: WindowSession, id: string): void {
   inboxes.delete(id)
   inboxReserve.delete(id)
   shellWatch.delete(id)
+  lastPromptIds.delete(id)
   for (const d of s.decisions.withdraw(id)) s.autonomy.noteDecision(d.card, d.title, `withdrawn (${d.id}): the card was removed`)
   transcripts.delete(id)
   activities.delete(id)
@@ -2451,6 +2454,15 @@ export function createSession(ctx: MainContext, win: BrowserWindow, board: Board
 export function routeHook(ctx: MainContext, nodeId: string, event: HookEvent): HookReply | void {
   const s = ctx.windows.forNode(nodeId)
   if (!s) return
+  // Grok reports a cancelled turn off the turn, possibly after the next prompt: a cancel of a turn that is no longer the
+  // card's latest is dropped, or the turn that runs now would show idle (and get a mail nudge typed into it)
+  // a new session's turns are not compared with the last session's
+  if (event.hook_event_name === 'SessionStart') lastPromptIds.delete(nodeId)
+  if (event.hook_event_name === 'UserPromptSubmit' && typeof event.prompt_id === 'string') lastPromptIds.set(nodeId, event.prompt_id)
+  if (typeof event.cancelled_prompt_id === 'string' && lastPromptIds.has(nodeId) && lastPromptIds.get(nodeId) !== event.cancelled_prompt_id) {
+    log(`hook: ${nodeId} cancel of turn ${event.cancelled_prompt_id.slice(0, 40)} came after a newer prompt; ignored`)
+    return
+  }
   noteActivity(s, nodeId, event)
   noteCardActivity(s, nodeId, event)
   clearMailBlockWatch(nodeId)
@@ -2464,7 +2476,8 @@ export function routeHook(ctx: MainContext, nodeId: string, event: HookEvent): H
   // in the log, since the card's screen may show no question at all
   const engine = s.board.nodes.get(nodeId)?.data.engine ?? 'claude'
   if (engine !== 'claude' && event.hook_event_name === 'Notification' && event.notification_type === 'permission_prompt') {
-    log(`hook: ${nodeId} ${engine} permission prompt "${String(event.message ?? '').slice(0, 120)}" session ${event.session_id ?? '?'}${event.subagent_type ? ` subagent ${String(event.subagent_type).slice(0, 40)}` : ''}`)
+    const one = (v: unknown, max: number): string => String(v ?? '').replace(/\s+/g, ' ').slice(0, max)
+    log(`hook: ${nodeId} ${engine} permission prompt "${one(event.message, 120)}" session ${one(event.session_id, 60) || '?'}${event.subagent_type ? ` subagent ${one(event.subagent_type, 40)}` : ''}`)
   }
   if ((event.hook_event_name === 'PostToolUse' || event.hook_event_name === 'PostToolUseFailure') && event.tool_name === ASK_TOOL && !event.agent_id) {
     clearTimeout(handedAnswers.get(nodeId))

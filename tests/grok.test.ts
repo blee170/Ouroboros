@@ -101,9 +101,19 @@ describe('Grok engine: hook mapping', () => {
     expect(mapGrokHook({ ...b, hookEventName: 'post_tool_use', toolName: 'write' })).toMatchObject({ hook_event_name: 'PostToolUse', tool_name: 'write' })
     expect(mapGrokHook({ ...b, hookEventName: 'PostToolUseFailure', toolName: 'bash' })).toMatchObject({ hook_event_name: 'PostToolUseFailure', tool_name: 'bash' })
     // a turn that ended without completing (a declined prompt, an interrupt): the card is idle, not done and not waiting
-    expect(mapGrokHook({ ...b, hookEventName: 'stop_cancelled', reason: 'permission_declined' })).toMatchObject({ hook_event_name: 'Notification', notification_type: 'idle_prompt' })
+    expect(mapGrokHook({ ...b, hookEventName: 'stop_cancelled', reason: 'permission_rejected', promptId: 'p1' })).toMatchObject({ hook_event_name: 'Notification', notification_type: 'idle_prompt', cancelled_prompt_id: 'p1' })
     // a subagent's own cancel is not the session's
     expect(mapGrokHook({ ...b, hookEventName: 'StopCancelled', subagentType: 'explore' })).toBeNull()
+  })
+  it("drops a subagent's own session and tool events, which would pass as the card's (Grok runs the card's hooks inside subagents)", () => {
+    const sub = { sessionId: 'child', cwd: '/p', subagentType: 'general-purpose' }
+    for (const ev of ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'post_tool_use_failure', 'stop', 'session_end', 'stop_cancelled']) {
+      expect(mapGrokHook({ ...sub, hookEventName: ev, toolName: 'write' }), ev).toBeNull()
+    }
+    // a subagent's permission prompt is still the owner's to answer (it shows under its parent)
+    expect(mapGrokHook({ ...sub, hookEventName: 'notification', notificationType: 'permission_prompt' })).toMatchObject({ notification_type: 'permission_prompt', subagent_type: 'general-purpose' })
+    // the turn a prompt starts is named, so a cancel reported late can be told from the turn that runs now
+    expect(mapGrokHook({ ...b, hookEventName: 'user_prompt_submit', promptId: 'p2' })).toMatchObject({ hook_event_name: 'UserPromptSubmit', prompt_id: 'p2' })
   })
   it('lets a Grok card leave "needs you" once the asked tool runs or the turn is cancelled', () => {
     const asked = reduceHook('working', mapGrokHook({ ...b, hookEventName: 'Notification', notificationType: 'permission_prompt', message: 'Tool permission requested' }) as HookEvent)

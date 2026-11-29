@@ -217,7 +217,13 @@ describe('the Conductor prompt without the parts that are skills', () => {
     expect(t).toContain('## Team size — decide at intake')
     expect(t).toContain('## Operating procedure — ALWAYS set up first, then run')
     expect(t).toContain('mcp__ouroboros__create_agent, not create_agent')
-    expect(t.length).toBeLessThan(CONDUCTOR_SYSTEM_PROMPT.length - 2500)
+    // the markers and the condition example stay in the prompt exactly as the full one writes them (every team needs them)
+    const example = CONDUCTOR_SYSTEM_PROMPT.match(/"\/SCORE: \(\[89\]\|10\)[^"]*"/)?.[0]
+    expect(example).toBeDefined()
+    expect(t).toContain(example!)
+    expect(t).toContain('RESULT: <what changed, how verified> · SCORE: <n>/10')
+    expect(t).toContain('give cards you may roll back their own worktree')
+    expect(t.length).toBeLessThan(CONDUCTOR_SYSTEM_PROMPT.length - 2000)
   })
   it('loads skills only on models Claude Code loads them with', () => {
     for (const m of [undefined, '', 'opus', 'sonnet', 'haiku', 'fable', 'opus[1m]', 'claude-opus-4-8', 'claude-opus-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']) expect(modelLoadsSkills(m)).toBe(true)

@@ -255,7 +255,7 @@ export function trimForSkills(full: string): string {
   }
   swap(
     '- create_checkpoint / list_checkpoints / restore_checkpoint / delete_checkpoint',
-    '- create_checkpoint / list_checkpoints / restore_checkpoint / delete_checkpoint (agent_id) — git snapshots of a card\'s folder: take one before a risky stage and restore it if the stage fails review. Read the skill /ouroboros:checkpoints before you take or restore one.'
+    '- create_checkpoint / list_checkpoints / restore_checkpoint / delete_checkpoint (agent_id) — git snapshots of a card\'s folder: take one before a risky stage and restore it if the stage fails review. A restore resets the whole folder, other cards\' work there included: give cards you may roll back their own worktree. Read the skill /ouroboros:checkpoints before you take or restore one.'
   )
   swap(
     '- task_create / task_claim / task_update / task_list',
@@ -271,7 +271,7 @@ export function trimForSkills(full: string): string {
   if (from >= 0 && to > from) {
     text =
       text.slice(0, from) +
-      '\n## Full pipeline and markers\nFor large or risky work read the skill /ouroboros:pipeline before you set it up (its stages, and the markers every card ends its reply with and lines key off: RESULT, SCORE, ISSUES, PASS / FAIL, APPROVED / CHANGES REQUESTED, SAFE TO DEPLOY / BLOCKED).' +
+      '\n## Full pipeline and markers\nEvery card ends its reply with markers, and lines key off them: RESULT: <what changed, how verified> · SCORE: <n>/10 · ISSUES: <list or none> · PASS: / FAIL: · APPROVED / CHANGES REQUESTED · SAFE TO DEPLOY / BLOCKED. Put them in role_prompts and line conditions (e.g. "/SCORE: ([89]|10)\\/10/" to proceed, "CHANGES REQUESTED" to loop back). For large or risky work read the skill /ouroboros:pipeline before you set it up (the full Plan → Deploy guide pipeline).' +
       text.slice(to)
   }
   return text

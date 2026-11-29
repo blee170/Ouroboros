@@ -44,6 +44,8 @@ describe('wslEnvNames', () => {
   it('lists our names once, keeps the existing WSLENV, and drops junk', () => {
     expect(wslEnvNames(['OUROBOROS_HOOK_TOKEN', 'GH_TOKEN', 'bad name', 'GH_TOKEN'], 'FOO/u:OUROBOROS_HOOK_TOKEN')).toBe('FOO/u:OUROBOROS_HOOK_TOKEN:GH_TOKEN')
     expect(WSL_HELPER_ENV).toContain('OUROBOROS_TOKEN')
+    // the board server (a Windows program) finds the Conductor's skills by it
+    expect(WSL_HELPER_ENV).toContain('OUROBOROS_SKILLS_DIR')
   })
 })
 

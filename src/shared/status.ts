@@ -7,7 +7,35 @@ export interface StatusUpdate {
   sessionId?: string
 }
 
-const NEEDS_YOU_NOTIFICATIONS = new Set(['permission_prompt', 'agent_needs_input', 'elicitation_dialog'])
+const NEEDS_YOU_NOTIFICATIONS = new Set(['permission_prompt', 'agent_needs_input', 'elicitation_dialog', 'elicitation_url_dialog'])
+/** Notifications that an MCP server's question was answered (a link flow finished, or the answer went back) */
+const ELICITATION_DONE_NOTIFICATIONS = new Set(['elicitation_complete', 'elicitation_response'])
+
+/** The detail of a card waiting on an MCP server's question (Claude Code's Elicitation hook) */
+export const MCP_QUESTION_PREFIX = 'mcp: '
+
+export function isMcpQuestion(statusDetail: string | undefined): boolean {
+  return (statusDetail ?? '').startsWith(MCP_QUESTION_PREFIX)
+}
+
+/**
+ * What an MCP server asks (Elicitation hook: `mcp_server_name`, `message`, `mode` form | url, `url`), in one line:
+ * "mcp: <server> asks: <message>", and for a link only its host (the card's own dialog shows the whole address).
+ */
+export function mcpQuestionDetail(event: HookEvent): string {
+  const one = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
+  const server = one(event.mcp_server_name, 60) || 'an MCP server'
+  const message = one(event.message, 160) || 'a question'
+  let host = ''
+  if (event.mode === 'url' && typeof event.url === 'string') {
+    try {
+      host = new URL(event.url).host.slice(0, 80)
+    } catch {
+      host = 'a link'
+    }
+  }
+  return `${MCP_QUESTION_PREFIX}${server} asks: ${message}${event.mode === 'url' ? ` (open ${host || 'a link'} in the card)` : ''}`
+}
 
 /** The detail of a "done" that only repeats a finished turn (Claude Code's idle reminder): not a new turn. */
 export const DONE_ECHO_DETAIL = 'finished · idle'
@@ -69,8 +97,21 @@ export function reduceHook(prev: AgentStatus | undefined, event: HookEvent, prev
       return prev === 'working' ? { status: 'working', statusDetail: 'compacting context', sessionId } : null
     case 'PostCompact':
       return prev === 'working' ? { status: 'working', statusDetail: 'working', sessionId } : null
+    // an MCP server asks the owner (a form, or a link to open) through Claude Code's dialog in the card
+    case 'Elicitation':
+      return { status: 'needs-you', statusDetail: mcpQuestionDetail(event), sessionId }
+    // the owner answered it (or declined): the tool call that asked goes on, so it reads as one again ("tool: …"
+    // keeps the long-tool grace of the stall rules)
+    case 'ElicitationResult': {
+      if (prev !== 'needs-you' || !isMcpQuestion(prevDetail)) return null
+      const server = typeof event.mcp_server_name === 'string' ? event.mcp_server_name.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
+      return { status: 'working', statusDetail: server ? `tool: mcp__${server}` : 'working', sessionId }
+    }
     case 'Notification': {
       const type = typeof event.notification_type === 'string' ? event.notification_type : ''
+      if (ELICITATION_DONE_NOTIFICATIONS.has(type)) return prev === 'needs-you' && isMcpQuestion(prevDetail) ? { status: 'working', statusDetail: 'working', sessionId } : null
+      // the reminder of a question the Elicitation hook already showed would only lose which server asks
+      if ((type === 'elicitation_dialog' || type === 'elicitation_url_dialog') && prev === 'needs-you' && isMcpQuestion(prevDetail)) return null
       if (NEEDS_YOU_NOTIFICATIONS.has(type)) {
         // a permission prompt is marked as such: during an autonomous run no card may answer one
         const detail = detailOf(event) ?? type

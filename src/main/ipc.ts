@@ -13,7 +13,7 @@ import type { HeldCard } from '@shared/board-trust'
 import { normalizeEffort, normalizeEngine, type AppSettings, type ClaudeOptions, type HookEvent, type NodeData, type Workspace, type WorkspaceEdge, type WorkspaceNode } from '@shared/types'
 import { DEFAULT_HANDOFF_TEMPLATE, REPORT_TEMPLATE, selectHandoffs, renderTemplate, toPastePayload } from '@shared/handoff'
 import { stripAnsi, tailLines } from '@shared/ansi'
-import { detectClaudeReady, detectLaunchExit, detectMissingCommand, detectTrustQuestion, endsAtShellPrompt, failureOf } from '@shared/status'
+import { detectClaudeReady, detectLaunchExit, detectMissingCommand, detectTrustQuestion, endsAtShellPrompt, failureOf, isMcpQuestion, mcpQuestionDetail, MCP_QUESTION_PREFIX } from '@shared/status'
 import { cliReported, feedShellWatch, newShellWatch, shellIsBack, type ShellWatch } from '@shared/shell-back'
 import { BoardDone, Burst, NEEDS_YOU_REPEAT_MS, SETTLE_MS, announceSettings, firstLine, langFor, ownerMarker, phrase, readAloudText, stopAnnouncement, type AnnouncePayload } from '@shared/announce'
 import { folderOf, type Board, type NodeMeta } from './board'
@@ -33,7 +33,7 @@ import type { RoleLibrary } from './roles'
 import { filterRoles } from '@shared/roles'
 import { buildGateCommand, prepareLaunch } from './claude-launcher'
 import { GateKeeper, auditFile } from './gate'
-import { DecisionDesk } from './decisions'
+import { DecisionDesk, type Delivery } from './decisions'
 import { answersOf, askInput, decisionForMessage, decisionMessage, pendingMessage, DECISION_LIMITS, type Decision } from '@shared/decisions'
 import { PhoneDevices, PhoneServer, type PhoneHandlers } from './phone-server'
 import { PhoneUploads } from './phone-uploads'
@@ -267,6 +267,16 @@ function waitsOnPermission(c: { id: string; status?: string; statusDetail?: stri
 const PERMISSION_REFUSAL =
   'the card is waiting on a permission prompt. send_prompt cannot answer it: the text would arrive as a new message, not as a key in the dialog. The owner answers it in the card (or from the phone); tell the owner if it is urgent.'
 const PERMISSION_HINT = 'It is a permission prompt: only the owner answers those, in the card or from the phone. Do not send_prompt it (the text would arrive as a new message); tell the owner if it is urgent, otherwise carry on.'
+
+/** A card on an MCP server's question (a form or a link in Claude Code's dialog): text sent would be a message or typed into the form. */
+function waitsOnMcpQuestion(c: { status?: string; statusDetail?: string }): boolean {
+  return c.status === 'needs-you' && isMcpQuestion(c.statusDetail)
+}
+const MCP_QUESTION_REFUSAL =
+  "the card is waiting on an MCP server's question (a form or a link in its dialog). send_prompt cannot answer it, and an agent must not: such a question is how a server confirms a payment or a deletion. The owner answers it in the card; tell the owner if it is urgent."
+const MCP_QUESTION_HINT = "It is an MCP server's question: only the owner answers those, in the card. Do not send_prompt it; tell the owner if it is urgent, otherwise carry on."
+const waitHint = (c: { id: string; status?: string; statusDetail?: string }, otherwise: string): string =>
+  waitsOnMcpQuestion(c) ? MCP_QUESTION_HINT : waitsOnPermission(c) ? PERMISSION_HINT : otherwise
 
 /** Is the owner looking at this card right now (window focused, card selected)? Then it needs no toast. */
 function viewing(s: WindowSession, nodeId: string): boolean {
@@ -750,11 +760,25 @@ export function createApiHandlers(ctx: MainContext, s: WindowSession): ApiHandle
       if (!r.ok) return r
       const id = r.decision.id
       s.autonomy.noteDecision(self, n.data.title, `asked (${id}): ${question.replace(/\s+/g, ' ').slice(0, 200)}${q.choices ? ` [${q.choices.join(' / ')}]` : ''}`)
+      // the card runs the call in the background (an MCP task): no wait, its poll reads the question (askState). Not
+      // during an Autonomous run: that keeps today's answer exactly (pending at once, the answer by mail)
+      if (input.task === true && !s.autonomy.on) {
+        s.decisions.asTask(id)
+        return { ok: true, id, task: true }
+      }
       // the owner is away during a run: no point holding the card's turn
       const d = s.autonomy.on ? undefined : await s.decisions.wait(id, DECISION_LIMITS.waitMs, signal)
       if (d && d.state === 'answered') return { ok: true, id, answered: true, text: decisionMessage(d) }
       if (d) return { ok: true, id, answered: false, text: decisionMessage(d) }
       return { ok: true, id, answered: false, text: pendingMessage(id, s.autonomy.on) }
+    },
+    askState: (self, id) => {
+      // a settled question read here is taken: it is not mailed as well
+      const d = s.decisions.collect(id, self)
+      if (!d) return { ok: false, error: `no question ${id.slice(0, 20)} of yours` }
+      // its answer already went as a board message: the background call ends with a pointer, not a second copy
+      if (s.decisions.wasMailed(d.id)) return { ok: true, state: d.state, text: `The owner's answer to ${d.id} was sent to you as a board message headed [owner decision ${d.id}]; read it with check_inbox if you have not.` }
+      return { ok: true, state: d.state, text: d.state === 'pending' ? '' : decisionMessage(d) }
     },
     ownerWords: (self) => ({ text: ownerWordsText(ownerWords.of(self), Date.now()) }),
     relayOwnerWords: (self, input) => {
@@ -786,6 +810,7 @@ export function createApiHandlers(ctx: MainContext, s: WindowSession): ApiHandle
       const n = board.nodes.get(nodeId)
       // text goes into the session as a message, not as keys: a "1" meant for the dialog became a prompt of its own
       if (n && waitsOnPermission({ id: nodeId, ...n.data })) return { error: PERMISSION_REFUSAL }
+      if (n && waitsOnMcpQuestion(n.data)) return { error: MCP_QUESTION_REFUSAL }
       // a phone card takes prompts from the owner only: a card's text there would read as the owner's go-ahead
       if (isPhoneCard(n?.data)) return { error: PHONE_CARD_REFUSAL }
       return sendPrompt(ctx, s, nodeId, text)
@@ -1234,7 +1259,7 @@ function watchHandedAnswer(s: WindowSession, d: Decision): void {
   )
 }
 
-/** The owner's answer to a card's question: back as the waiting tool call's result, else as a board message from the owner. */
+/** The owner's answer to a card's question: back as the waiting tool call's result or to the card's task poll, else as a board message from the owner. */
 function answerDecision(s: WindowSession, id: string, answer: unknown, note: unknown, by: string): { ok: boolean; error?: string; warning?: string } {
   if (typeof answer !== 'string' || (note !== undefined && typeof note !== 'string')) return { ok: false, error: 'bad answer' }
   const r = s.decisions.answer(id, answer, note as string | undefined, by)
@@ -1247,13 +1272,29 @@ function answerDecision(s: WindowSession, id: string, answer: unknown, note: unk
     s.relay.answered(d.id, d.answer)
     return { ok: true }
   }
-  if (r.waited) {
-    watchHandedAnswer(s, d)
-    return forWarning ? { ok: true, warning: forWarning } : { ok: true }
-  }
+  if (r.delivery === 'call') watchHandedAnswer(s, d)
+  // 'task': the card's poll takes it, or the desk's 'uncollected' mails it after the grace (installDecisionMail)
+  if (r.delivery !== 'mail') return forWarning ? { ok: true, warning: forWarning } : { ok: true }
   const m = s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
   const warning = [m.ok ? '' : `answered, but the card was not told: ${m.error}`, forWarning].filter(Boolean).join(' ')
   return warning ? { ok: true, warning } : { ok: true }
+}
+
+/** Settled questions no ask_owner call took go to the card as board mail: expired ones, and task answers no poll collected. */
+export function installDecisionMail(s: WindowSession): void {
+  s.decisions.on('expired', (d: Decision, delivery: Delivery) => {
+    s.autonomy.noteDecision(d.card, d.title, `expired (${d.id})`)
+    if (s.relay?.owns(d.id)) return s.relay.answered(d.id, undefined)
+    // asked as a task: the card's poll takes it, or 'uncollected' below mails it
+    if (delivery !== 'task') s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
+    tellForCard(s, d)
+  })
+  // the card's Claude Code exited, restarted or cancelled the background call before it collected the answer
+  s.decisions.on('uncollected', (d: Decision) => {
+    if (!s.board.nodes.has(d.card)) return
+    log(`decision: ${d.card} did not collect ${d.id} (asked as a task); sent as a board message`)
+    s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
+  })
 }
 
 /** A question asked for another card (ask_owner for_card): that card hears the owner's answer from the owner. */
@@ -1369,6 +1410,8 @@ export function phoneHandlers(ctx: MainContext): PhoneHandlers {
           last: (n.data.lastAssistantMessage ?? '').slice(-PHONE_LIMITS.replyChars),
           // the trust dialog takes arrow keys, not the phone's 1 / 3 / Esc: it is answered in the card
           permission: n.data.status === 'needs-you' && (n.data.statusDetail ?? '').startsWith('permission') && !trustAsked.has(n.id),
+          // an MCP server's question: shown in the Inbox, answered in the card (a form or a link is no keystroke)
+          mcp: n.data.status === 'needs-you' && isMcpQuestion(n.data.statusDetail),
           promptAt: n.data.lastEventAt,
           ...sendView(s, n),
           ...restartView(n),
@@ -2253,7 +2296,7 @@ function installWatchdog(ctx: MainContext, s: WindowSession): void {
       const msg =
         r.reason === 'silent'
           ? `[card stalled] ${title}: Working with no activity for ${r.minutes} min${detailText}.${ownsText} Check it with read_output; nudge it with send_prompt, or kill it and dispatch the work again.`
-          : `[card waiting] ${title}: waiting for input for ${r.minutes} min${detailText}.${ownsText} ${waitsOnPermission(a) ? PERMISSION_HINT : 'Read the question with read_output, then answer it with send_prompt or ask the owner.'}`
+          : `[card waiting] ${title}: waiting for input for ${r.minutes} min${detailText}.${ownsText} ${waitHint(a, 'Read the question with read_output, then answer it with send_prompt or ask the owner.')}`
       const targets = new Set<string>()
       const parent = a.parentId ? s.board.nodes.get(a.parentId) : undefined
       if (parent && parent.data.kind !== 'terminal' && parent.data.kind !== 'command') targets.add(parent.id)
@@ -2409,7 +2452,7 @@ function installHandoffRunner(ctx: MainContext, s: WindowSession): WindowSession
       if (dst.data.status === 'needs-you') continue
       noticed.set(p.nodeId, now)
       const what = cleanLine(p.statusDetail, 200)
-      sendPrompt(ctx, s, edge.target, `[${cleanLine(src?.data.title, 80) || p.nodeId} needs input] ${what ? `card says: "${what.replace(/"/g, "'")}"` : 'waiting for a decision'} — ${waitsOnPermission({ id: p.nodeId, status: p.status, statusDetail: p.statusDetail }) ? PERMISSION_HINT : 'use read_output to see the question, then answer it with send_prompt or ask the owner.'}`)
+      sendPrompt(ctx, s, edge.target, `[${cleanLine(src?.data.title, 80) || p.nodeId} needs input] ${what ? `card says: "${what.replace(/"/g, "'")}"` : 'waiting for a decision'} — ${waitHint({ id: p.nodeId, status: p.status, statusDetail: p.statusDetail }, 'use read_output to see the question, then answer it with send_prompt or ask the owner.')}`)
     }
   })
   return (edgeId, manual) => {
@@ -2524,12 +2567,7 @@ export function createSession(ctx: MainContext, win: BrowserWindow, board: Board
     if (p.status === 'needs-you') ctx.ouro?.boardChanged()
   })
   board.on('stop', (nodeId: string, message: string) => ctx.ouro?.stopped(nodeId, message))
-  s.decisions.on('expired', (d: Decision) => {
-    s.autonomy.noteDecision(d.card, d.title, `expired (${d.id})`)
-    if (s.relay?.owns(d.id)) return s.relay.answered(d.id, undefined)
-    s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
-    tellForCard(s, d)
-  })
+  installDecisionMail(s)
   installWakeDelivery(ctx, s)
   // board mail wakes an asleep card; once it is up (idle) the nudge below hands it the mail
   s.mail.on('mail', (m: { to: string }) => wakeCard(ctx, s, m.to) || scheduleMailNudge(ctx, s, m.to))
@@ -2582,6 +2620,17 @@ export function routeHook(ctx: MainContext, nodeId: string, event: HookEvent): H
   if (event.hook_event_name === 'UserPromptSubmit' && !event.agent_id && (s.board.nodes.get(nodeId)?.data.engine ?? 'claude') === 'claude') {
     const w = ownerWords.submitted(nodeId, event.prompt)
     if (w) log(`owner words: ${w.id} kept for ${nodeId} (${w.via}, ${w.text.length} chars)`)
+  }
+  // an MCP server's question (a form or a link) during an Autonomous run: the owner is away, so it is declined at once
+  // rather than holding the card on a dialog all night. Never accepted: such a question is how a server confirms a
+  // payment or a deletion. The server hears "declined"; the morning report lists it. The card's status stays as it
+  // was: the question never held it, and its "tool: …" keeps the long-tool grace of the stall rules
+  if (event.hook_event_name === 'Elicitation' && s.autonomy.on) {
+    const detail = mcpQuestionDetail(event).slice(MCP_QUESTION_PREFIX.length)
+    const title = s.board.nodes.get(nodeId)?.data.title ?? nodeId
+    s.autonomy.noteMcpQuestion(nodeId, title, detail)
+    log(`hook: ${nodeId} MCP question declined (Autonomous run): ${detail}`)
+    return { hookSpecificOutput: { hookEventName: 'Elicitation', action: 'decline' } }
   }
   const reply = mailReply(s, nodeId, event)
   // a Stop that mail turned into another round is not the end of the turn: no "done", no handoff, no report
@@ -2726,6 +2775,8 @@ function mailReply(s: WindowSession, nodeId: string, event: HookEvent): HookRepl
   // a fresh start's note turn: its Stop is the note, and mail read now would be lost in the /clear that follows
   if (s.board.capturing(nodeId)) return undefined
   const name = event.hook_event_name
+  // an MCP question's reply takes only an answer (action, content): mail put there would be marked delivered and never read
+  if (name === 'Elicitation') return undefined
   // the mail nudge is a prompt too, but not a new task: only a real prompt resets the Stop cap
   if (name === 'UserPromptSubmit' && !mailNudgePrompts.delete(nodeId)) mailStopBlocks.delete(nodeId)
   if (name === 'Stop' && (mailStopBlocks.get(nodeId) ?? 0) >= MAX_MAIL_STOP_BLOCKS) return undefined
@@ -3192,6 +3243,7 @@ export function registerIpc(ctx: MainContext): void {
         execPath: process.execPath,
         nodeBin: findNodeBinary(),
         mcpScriptPath: ctx.mcpScriptPath,
+        skillsDir: resolveSkillsDir(),
         hookScriptPath: resolveHookScriptPath(),
         title: opts.title,
         settingsExtra: cardSettingsExtra(s.autonomy.settingsFragment(gateCommandFor(hookServer.baseUrl, opts.nodeId, Boolean(wsl))), phoneDenyRules(phone), [phoneFilesReadRule(join(phoneUploadsDir(), opts.nodeId))]),
@@ -3980,4 +4032,9 @@ export function resolveCompatScriptPath(): string {
 export function resolveMcpScriptPath(): string {
   // out/main/mcp-server.js next to this file; when packaged in asar it is unpacked.
   return join(__dirname, 'mcp-server.js').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
+}
+
+/** The Conductor's skills the board server serves: resources/skills in the repo, copied to <resources>/skills in the packaged app (electron-builder extraResources). */
+export function resolveSkillsDir(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'skills') : join(__dirname, '../../resources/skills')
 }

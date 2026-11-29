@@ -30,7 +30,7 @@ export const LIMIT_RETRY_MINUTES = 15
 /** A relaunched or new card that shows no session after this long never came up (stale --resume id, trust prompt, crash). */
 export const START_GRACE_MINUTES = 3
 
-export type RunEventKind = 'start' | 'relaunch' | 'closed' | 'park' | 'unpark' | 'dispatch' | 'refused' | 'retry' | 'deny' | 'stall' | 'nudge' | 'limit' | 'turn' | 'stop' | 'notion' | 'gate' | 'phone' | 'decision' | 'relay'
+export type RunEventKind = 'start' | 'relaunch' | 'closed' | 'park' | 'unpark' | 'dispatch' | 'refused' | 'retry' | 'deny' | 'stall' | 'nudge' | 'limit' | 'turn' | 'stop' | 'notion' | 'gate' | 'phone' | 'decision' | 'relay' | 'mcp'
 
 export interface RunEvent {
   at: number
@@ -434,6 +434,8 @@ export function reportMarkdown(state: RunState, events: RunEvent[], agents: Agen
   lines.push(`- Stalls: ${stalls.length}${stalls.length ? ' — ' + stalls.slice(0, 8).map((e) => `${who(e)} ${e.kind} at ${hhmm(e.at)}`).join('; ') : ''}`)
   const runMail = mail.filter((m) => m.createdAt >= state.startedAt)
   lines.push(`- Mail: ${runMail.length} sent, ${runMail.filter((m) => !m.ackedAt).length} not acked`)
+  const mcpQuestions = events.filter((e) => e.kind === 'mcp')
+  lines.push(`- MCP questions declined (no one to answer them during the run): ${mcpQuestions.length}${mcpQuestions.length ? ' — ' + mcpQuestions.slice(0, 8).map((e) => `${who(e)}: ${oneLine(e.detail)}`).join('; ') : ''}`)
   lines.push(`- Usage limits: ${limits.length}${limits.length ? ' — ' + limits.slice(0, 5).map((e) => `${who(e)} at ${hhmm(e.at)}`).join('; ') : ''}`)
   lines.push('')
   lines.push('## Timeline')

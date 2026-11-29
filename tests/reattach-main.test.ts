@@ -641,6 +641,46 @@ describe('a card whose CLI exited and left its shell open', () => {
     expect(board.nodes.get('gk1')?.data.status).toBe('idle')
   })
 
+  it("an MCP server's question waits on the owner, and during an Autonomous run it is declined at once and noted for the report", () => {
+    boardWith([card('mq1', 'claude', { status: 'working', statusDetail: 'tool: mcp__gh__delete_repo' })], ['mq1'])
+    const ask = { hook_event_name: 'Elicitation', mcp_server_name: 'gh', message: 'Type the repository name to delete it', mode: 'form' }
+    expect(routeHook(ctx as never, 'mq1', ask)).toBeUndefined()
+    expect(board.nodes.get('mq1')?.data).toMatchObject({ status: 'needs-you', statusDetail: 'mcp: gh asks: Type the repository name to delete it' })
+    routeHook(ctx as never, 'mq1', { hook_event_name: 'ElicitationResult', mcp_server_name: 'gh', action: 'accept' })
+    expect(board.nodes.get('mq1')?.data).toMatchObject({ status: 'working', statusDetail: 'tool: mcp__gh' })
+
+    const autonomy = s.autonomy as Record<string, unknown>
+    autonomy.on = true
+    autonomy.noteMcpQuestion = vi.fn()
+    try {
+      board.setStatus('mq1', { status: 'working', statusDetail: 'tool: mcp__gh__delete_repo' })
+      expect(routeHook(ctx as never, 'mq1', ask)).toEqual({ hookSpecificOutput: { hookEventName: 'Elicitation', action: 'decline' } })
+      // the question never held the card: it stays on its tool call (the stall rules' long-tool grace)
+      expect(board.nodes.get('mq1')?.data).toMatchObject({ status: 'working', statusDetail: 'tool: mcp__gh__delete_repo' })
+      expect(autonomy.noteMcpQuestion).toHaveBeenCalledWith('mq1', expect.any(String), 'gh asks: Type the repository name to delete it')
+    } finally {
+      autonomy.on = false
+      delete autonomy.noteMcpQuestion
+    }
+  })
+
+  it("an MCP question's hook reply carries no board mail, and a board tool cannot answer the question", () => {
+    boardWith([card('mq2', 'claude', { status: 'working', statusDetail: 'tool: mcp__gh__x' })], ['mq2'])
+    const mail = s.mail as Record<string, unknown>
+    const takeDelivery = vi.fn(() => ({ ids: ['M1'], text: 'hi' }))
+    mail.hasUndelivered = () => true
+    mail.takeDelivery = takeDelivery
+    try {
+      expect(routeHook(ctx as never, 'mq2', { hook_event_name: 'Elicitation', mcp_server_name: 'gh', message: 'Type the name' })).toBeUndefined()
+      expect(takeDelivery).not.toHaveBeenCalled()
+    } finally {
+      mail.hasUndelivered = () => false
+      delete mail.takeDelivery
+    }
+    expect(createApiHandlers(ctx as never, s as never).sendPrompt('mq2', 'yes')).toMatchObject({ error: expect.stringContaining("MCP server's question") })
+    expect(ptys.write).not.toHaveBeenCalled()
+  })
+
   it('a SessionEnd after the prompt and mouse reports does not take the refusal back: the CLI was ending', async () => {
     replay('se1', [[0, 34], [2498, 35], [2511, 36]])
     routeHook(ctx as never, 'se1', { hook_event_name: 'SessionEnd' })

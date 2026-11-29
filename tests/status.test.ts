@@ -22,6 +22,27 @@ describe('reduceHook', () => {
     expect(reduceHook('done', { hook_event_name: 'Notification', notification_type: 'idle_prompt', message: 'Claude is waiting for your input' })?.status).toBe('done')
     expect(reduceHook('idle', { hook_event_name: 'Notification', notification_type: 'idle_prompt' })?.status).toBe('idle')
   })
+  it("shows an MCP server's question with the server's name until it is answered", () => {
+    const form = { hook_event_name: 'Elicitation', mcp_server_name: 'supabase', message: 'This project costs $10/month.\nGo ahead?', mode: 'form' }
+    expect(reduceHook('working', form)).toMatchObject({ status: 'needs-you', statusDetail: 'mcp: supabase asks: This project costs $10/month. Go ahead?' })
+    const link = { hook_event_name: 'Elicitation', mcp_server_name: 'github', message: 'Sign in', mode: 'url', url: 'https://github.com/login/oauth?x=1' }
+    expect(reduceHook('working', link)?.statusDetail).toBe('mcp: github asks: Sign in (open github.com in the card)')
+    expect(reduceHook('working', { ...link, url: 'not a url' })?.statusDetail).toBe('mcp: github asks: Sign in (open a link in the card)')
+    expect(reduceHook('working', { hook_event_name: 'Elicitation' })?.statusDetail).toBe('mcp: an MCP server asks: a question')
+    const waiting = 'mcp: supabase asks: Go ahead?'
+    // Claude Code's reminder of the same dialog keeps which server asks
+    expect(reduceHook('needs-you', { hook_event_name: 'Notification', notification_type: 'elicitation_dialog', message: 'Claude needs your input' }, waiting)).toBeNull()
+    // a link question that came only as a notification still needs the owner
+    expect(reduceHook('working', { hook_event_name: 'Notification', notification_type: 'elicitation_url_dialog', message: 'Open a link' })).toMatchObject({ status: 'needs-you', statusDetail: 'Open a link' })
+    // the tool call that asked goes on, and reads as one for the stall rules
+    expect(reduceHook('needs-you', { hook_event_name: 'ElicitationResult', mcp_server_name: 'supabase', action: 'accept' }, waiting)).toMatchObject({ status: 'working', statusDetail: 'tool: mcp__supabase' })
+    for (const done of [{ hook_event_name: 'ElicitationResult', action: 'decline' }, { hook_event_name: 'Notification', notification_type: 'elicitation_complete' }, { hook_event_name: 'Notification', notification_type: 'elicitation_response' }]) {
+      expect(reduceHook('needs-you', done, waiting)).toMatchObject({ status: 'working', statusDetail: 'working' })
+      // the answer to an MCP question ends no other wait
+      expect(reduceHook('needs-you', done, 'permission: Allow Bash?')).toBeNull()
+      expect(reduceHook('done', done, 'finished responding')).toBeNull()
+    }
+  })
   it('keeps a card idle or done through an idle compaction, and working through a mid-turn one', () => {
     // Claude Code compacts while idle ("Compacted while idle, before the prompt cache expired") with no Stop after it
     expect(reduceHook('done', { hook_event_name: 'PreCompact', trigger: 'auto' })).toBeNull()

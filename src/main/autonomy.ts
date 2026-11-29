@@ -334,6 +334,11 @@ export class Autonomy {
     if (this.on) this.record({ kind: 'decision', card, title, detail })
   }
 
+  /** An MCP server's question a card's Claude Code put to the owner, declined because the run has no one to answer it. */
+  noteMcpQuestion(card: string, title: string, detail: string): void {
+    if (this.on) this.record({ kind: 'mcp', card, title, detail })
+  }
+
   /** A fresh start (context relay): asked, done, or stopped. */
   noteRelay(card: string, title: string, detail: string): void {
     if (this.on) this.record({ kind: 'relay', card, title, detail })

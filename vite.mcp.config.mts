@@ -10,6 +10,8 @@ import { resolve } from 'node:path'
 export default defineConfig(({ mode }) => {
   const entry = mode === 'agent-hook' || mode === 'cli-compat-run' ? mode : 'mcp-server'
   return {
+  // node's package exports, not the browser ones (the MCP server SDK's browser shim has no stdio)
+  resolve: { conditions: ['node', 'module'], mainFields: ['module', 'main'] },
   build: {
     outDir: 'out/main',
     emptyOutDir: false,

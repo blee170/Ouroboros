@@ -181,6 +181,11 @@ describe('reportMarkdown', () => {
     expect(md).not.toContain('No card asked')
     expect(md).toContain('- Mail: 2 sent, 1 not acked')
   })
+  it("lists the MCP servers' questions the run declined", () => {
+    const events = [{ at: min(70), kind: 'mcp' as const, card: 'w', title: 'Worker', detail: 'supabase asks: Go ahead?' }]
+    expect(reportMarkdown(state(), events, [])).toContain('- MCP questions declined (no one to answer them during the run): 1 — Worker: supabase asks: Go ahead?')
+    expect(reportMarkdown(state(), [], [])).toContain('- MCP questions declined (no one to answer them during the run): 0\n')
+  })
   it('keeps the last 300 timeline events in the report', () => {
     const s = state()
     const events = Array.from({ length: 350 }, (_, i) => ({ at: min(60) + i * 1000, kind: 'turn' as const, card: 'w', title: 'w', detail: `turn ${i}` }))

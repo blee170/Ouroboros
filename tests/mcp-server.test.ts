@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
 import { resolve } from 'node:path'
@@ -9,6 +10,39 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const childEnv = (): Record<string, string> => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CLAUDE_CODE_MESSAGING_'))) as Record<string, string>
 
 const script = resolve(__dirname, '../out/main/mcp-server.js')
+
+type Rpc = { id?: number; result?: Record<string, any>; error?: { code: number; message: string } } // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** A raw protocol 2026-07-28 client, as interactive Claude Code speaks it: every request carries the _meta envelope. */
+function modernClient(env: Record<string, string>) {
+  const child = spawn(process.execPath, [script], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+  const waiting = new Map<number, (m: Rpc) => void>()
+  let buf = ''
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk: string) => {
+    buf += chunk
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+      const line = buf.slice(0, i).trim()
+      buf = buf.slice(i + 1)
+      const m = line ? (JSON.parse(line) as Rpc) : undefined
+      if (m?.id !== undefined) waiting.get(m.id)?.(m)
+    }
+  })
+  let next = 0
+  /** tasks=false: a client that did not declare the MCP Tasks extension on this request */
+  const request = (method: string, params: Record<string, unknown> = {}, tasks = true): Promise<Rpc> =>
+    new Promise((done) => {
+      const id = ++next
+      waiting.set(id, done)
+      const _meta = {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '2.1.332' },
+        'io.modelcontextprotocol/clientCapabilities': tasks ? { extensions: { 'io.modelcontextprotocol/tasks': {} } } : {}
+      }
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta } }) + '\n')
+    })
+  return { request, close: () => child.kill() }
+}
 
 describe('bundled mcp server', () => {
   it.skipIf(!existsSync(script))('is a single self-contained file (no relative requires, no node_modules)', async () => {
@@ -167,5 +201,104 @@ describe('bundled mcp server', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'POST', url: '/api/mail/ask', self: 'w1', body: '{"question":"Ship it?","choices":["Yes","Not yet"]}' })
     await client.close()
     server.close()
+  }, 20000)
+
+  it.skipIf(!existsSync(script))('runs ask_owner and wait_for_agents in the background for a client that declared MCP Tasks, and blocks for one that did not', async () => {
+    const calls: Array<{ method: string; url: string; body: string }> = []
+    let answered = false
+    let ready = false
+    let flaky = false
+    const answer = '[owner decision D7] Your question: Ship it?\nAnswer: Yes'
+    const server = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', (c) => (body += c))
+      req.on('end', () => {
+        calls.push({ method: req.method ?? '', url: req.url ?? '', body })
+        res.setHeader('content-type', 'application/json')
+        const url = req.url ?? ''
+        if (url === '/api/mail/ask' && req.method === 'POST') res.end(JSON.stringify(JSON.parse(body).task ? { ok: true, id: 'D7', task: true } : { ok: true, id: 'D8', answered: true, text: 'answered while waiting' }))
+        else if (url === '/api/mail/ask/D7' && req.method === 'GET' && flaky) res.writeHead(503).end(JSON.stringify({ error: 'no window open' }))
+        else if (url === '/api/mail/ask/D7' && req.method === 'GET') res.end(JSON.stringify(answered ? { ok: true, state: 'answered', text: answer } : { ok: true, state: 'pending', text: '' }))
+        // waiting on every card: the caller ("me", whose own turn ended) is always among the ready ones
+        else if (url.startsWith('/api/agents-wait?') && !url.includes('ids=')) res.end(JSON.stringify({ timedOut: false, ready: [{ id: 'me', status: 'done' }, ...(ready ? [{ id: 'a1', status: 'done' }] : [])], pending: [] }))
+        else if (url.startsWith('/api/agents-wait?')) res.end(JSON.stringify(ready || !url.endsWith('timeout=0') ? { timedOut: false, ready: [{ id: 'a1', status: 'done' }], pending: [] } : { timedOut: true, ready: [], pending: new URLSearchParams(url.split('?')[1]).get('ids')!.split(',') }))
+        else if (url === '/api/agents' && req.method === 'GET') res.end(JSON.stringify({ agents: [{ id: 'me' }, { id: 'a1' }] }))
+        else res.writeHead(404).end('{"error":"nf"}')
+      })
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as { port: number }).port
+    const c = modernClient({ ...childEnv(), OUROBOROS_URL: `http://127.0.0.1:${port}`, OUROBOROS_TOKEN: 'tok', OUROBOROS_SELF_ID: 'me' })
+    try {
+      const discovered = await c.request('server/discover')
+      expect(discovered.result?.capabilities?.extensions).toEqual({ 'io.modelcontextprotocol/tasks': {} })
+      const get = (taskId: string) => c.request('tasks/get', { taskId })
+
+      // ask_owner: asked without a wait, then each look reads the question until the owner answers
+      const asked = await c.request('tools/call', { name: 'ask_owner', arguments: { question: 'Ship it?' } })
+      expect(asked.result).toMatchObject({ resultType: 'task', status: 'working', ttlMs: 86_400_000, pollIntervalMs: 10_000 })
+      const askId = asked.result!.taskId as string
+      expect(askId).toMatch(/^ask-D7-me$/)
+      expect(JSON.parse(calls.find((x) => x.url === '/api/mail/ask')!.body)).toEqual({ question: 'Ship it?', task: true })
+      expect((await get(askId)).result).toMatchObject({ resultType: 'complete', taskId: askId, status: 'working' })
+      expect((await get(askId)).result?.result).toBeUndefined()
+      // a look that fails for a moment (the app restarting) keeps the call running
+      flaky = true
+      expect((await get(askId)).result).toMatchObject({ status: 'working' })
+      flaky = false
+      answered = true
+      const done = await get(askId)
+      expect(done.result).toMatchObject({ status: 'completed', result: { content: [{ type: 'text', text: answer }] } })
+      const looks = calls.filter((x) => x.url === '/api/mail/ask/D7').length
+      expect((await get(askId)).result).toMatchObject({ status: 'completed', result: { content: [{ type: 'text', text: answer }] } })
+      expect(calls.filter((x) => x.url === '/api/mail/ask/D7').length).toBe(looks) // settled: the app is not asked again
+
+      // wait_for_agents: each look asks without waiting until one of them is ready, then the blocking call's text
+      const waited = await c.request('tools/call', { name: 'wait_for_agents', arguments: { agent_ids: ['a1'], timeout_seconds: 25 } })
+      expect(waited.result).toMatchObject({ resultType: 'task', status: 'working', ttlMs: 86_400_000, pollIntervalMs: 10_000 })
+      const waitId = waited.result!.taskId as string
+      expect((await get(waitId)).result).toMatchObject({ status: 'working' })
+      expect(calls.filter((x) => x.url.startsWith('/api/agents-wait')).map((x) => x.url)).toEqual(['/api/agents-wait?ids=a1&timeout=0'])
+      ready = true
+      expect((await get(waitId)).result).toMatchObject({ status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ timedOut: false, ready: [{ id: 'a1', status: 'done' }], pending: [] }, null, 2) }] } })
+
+      // a card it waits on that is not on the board is said to be gone; the wait goes on for the others, and ends
+      // when none of them is left (no instant completion every turn while one card is retired)
+      ready = false
+      const gone = (await c.request('tools/call', { name: 'wait_for_agents', arguments: { agent_ids: ['a1', 'removed'] } })).result!.taskId as string
+      expect((await get(gone)).result).toMatchObject({ status: 'working' })
+      ready = true
+      expect((await get(gone)).result).toMatchObject({ status: 'completed', result: { content: [{ type: 'text', text: expect.stringContaining('"gone": [\n    "removed"\n  ]') }] } })
+      ready = false
+      const allGone = (await c.request('tools/call', { name: 'wait_for_agents', arguments: { agent_ids: ['removed', 'old'] } })).result!.taskId as string
+      expect((await get(allGone)).result).toMatchObject({ status: 'completed', result: { content: [{ type: 'text', text: expect.stringContaining('"gone": [\n    "removed",\n    "old"\n  ]') }] } })
+
+      // waiting on every card: the caller itself being ready (its turn ended) is not news
+      ready = false
+      const all = (await c.request('tools/call', { name: 'wait_for_agents', arguments: {} })).result!.taskId as string
+      expect((await get(all)).result).toMatchObject({ status: 'working' })
+      ready = true
+      const allDone = (await get(all)).result as { status: string; result: { content: Array<{ text: string }> } }
+      expect(allDone.status).toBe('completed')
+      expect(JSON.parse(allDone.result.content[0].text).ready).toEqual([{ id: 'a1', status: 'done' }])
+
+      // a cancelled call stays cancelled; an unknown task is an invalid-params error
+      const other = (await c.request('tools/call', { name: 'wait_for_agents', arguments: { agent_ids: ['a1'] } })).result!.taskId as string
+      expect((await c.request('tasks/cancel', { taskId: other })).result).toMatchObject({ resultType: 'complete' })
+      expect((await get(other)).result).toMatchObject({ status: 'cancelled' })
+      expect((await get('nope')).error?.code).toBe(-32602)
+
+      // a request without the extension: the blocking call, exactly as before
+      const plainAsk = await c.request('tools/call', { name: 'ask_owner', arguments: { question: 'Again?' } }, false)
+      expect(plainAsk.result).toMatchObject({ content: [{ type: 'text', text: 'answered while waiting' }] })
+      expect(plainAsk.result?.resultType).not.toBe('task')
+      expect(calls.filter((x) => x.url === '/api/mail/ask').at(-1)!.body).toBe('{"question":"Again?"}')
+      const plainWait = await c.request('tools/call', { name: 'wait_for_agents', arguments: { agent_ids: ['a1'] } }, false)
+      expect(plainWait.result).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('"timedOut": false') }] })
+      expect(calls.at(-1)!.url).toBe('/api/agents-wait?ids=a1&timeout=20')
+    } finally {
+      c.close()
+      server.close()
+    }
   }, 20000)
 })

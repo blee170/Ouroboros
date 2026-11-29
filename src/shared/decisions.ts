@@ -33,6 +33,8 @@ export const DECISION_LIMITS = {
   noteChars: 1000,
   /** how long ask_owner waits for an answer before it returns "pending" */
   waitMs: 45_000,
+  /** a question asked as a task (ask_owner run in the background): how long its settled answer waits for the card's poll (every 10 s) before it goes by mail */
+  taskGraceMs: 45_000,
   /** a question nobody answered within a day expires */
   expiryMs: 24 * 60 * 60 * 1000,
   /** at most one desktop notification a minute per card */

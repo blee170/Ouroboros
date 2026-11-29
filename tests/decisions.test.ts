@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APPROVE, DECISION_LIMITS, DENY, answersOf, askInput, decisionMessage, expireDecisions, pendingMessage, trimDecisions, type Decision } from '../src/shared/decisions'
 import { DecisionDesk } from '../src/main/decisions'
 import { needsYou } from '../src/shared/today'
@@ -40,7 +40,7 @@ describe('DecisionDesk', () => {
     const waiting = desk.wait('D1', 5000)
     expect(desk.answer('D1', 'Maybe', undefined, 'owner', 1500)).toMatchObject({ ok: false })
     const a = desk.answer('D1', APPROVE, '  go ahead ', 'owner', 2000)
-    expect(a).toMatchObject({ ok: true, waited: true, decision: { state: 'answered', answer: APPROVE, note: 'go ahead', by: 'owner', decidedAt: 2000 } })
+    expect(a).toMatchObject({ ok: true, delivery: 'call', decision: { state: 'answered', answer: APPROVE, note: 'go ahead', by: 'owner', decidedAt: 2000 } })
     expect(await waiting).toMatchObject({ id: 'D1', state: 'answered' })
     expect(desk.answer('D1', DENY, undefined, 'owner', 2500)).toMatchObject({ ok: false, error: 'D1 is already answered' })
     // answered: the card may ask again
@@ -50,7 +50,7 @@ describe('DecisionDesk', () => {
     const desk = new DecisionDesk()
     desk.ask(card, 'Ship it?', undefined)
     expect(await desk.wait('D1', 20)).toBeUndefined()
-    expect(desk.answer('D1', DENY, undefined, 'phone P')).toMatchObject({ ok: true, waited: false })
+    expect(desk.answer('D1', DENY, undefined, 'phone P')).toMatchObject({ ok: true, delivery: 'mail' })
     expect(await desk.wait('D1', 20)).toMatchObject({ state: 'answered' })
     expect(await desk.wait('D9', 20)).toBeUndefined()
   })
@@ -61,12 +61,12 @@ describe('DecisionDesk', () => {
     const waiting = desk.wait('D1', 60_000, gone.signal)
     gone.abort()
     expect(await waiting).toBeUndefined()
-    expect(desk.answer('D1', APPROVE, undefined, 'owner')).toMatchObject({ ok: true, waited: false })
+    expect(desk.answer('D1', APPROVE, undefined, 'owner')).toMatchObject({ ok: true, delivery: 'mail' })
     const already = new AbortController()
     already.abort()
     desk.ask({ id: 'w2', title: 'Other' }, 'q2', undefined)
     expect(await desk.wait('D2', 60_000, already.signal)).toBeUndefined()
-    expect(desk.answer('D2', APPROVE, undefined, 'owner')).toMatchObject({ ok: true, waited: false })
+    expect(desk.answer('D2', APPROVE, undefined, 'owner')).toMatchObject({ ok: true, delivery: 'mail' })
   })
   it('refuses a note over the limit', () => {
     const desk = new DecisionDesk()
@@ -97,6 +97,66 @@ describe('DecisionDesk', () => {
     // the waiting call is told the question was withdrawn, not to wait for an answer that cannot come
     expect(await waiting).toMatchObject({ id: 'D1', state: 'withdrawn' })
     expect(desk.decisions).toEqual([])
+  })
+})
+
+describe('DecisionDesk, a question asked as a task (ask_owner run in the background)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  const asked = (): { desk: DecisionDesk; uncollected: Decision[] } => {
+    const desk = new DecisionDesk()
+    const uncollected: Decision[] = []
+    desk.on('uncollected', (d: Decision) => uncollected.push(d))
+    desk.ask(card, 'Ship it?', undefined, 0)
+    desk.asTask('D1')
+    return { desk, uncollected }
+  }
+
+  it("holds the answer for the card's poll: once collected nothing is mailed", () => {
+    const { desk, uncollected } = asked()
+    expect(desk.collect('D1', 'w1', 1)).toMatchObject({ id: 'D1', state: 'pending' })
+    expect(desk.answer('D1', APPROVE, undefined, 'owner', 2)).toMatchObject({ ok: true, delivery: 'task' })
+    expect(desk.collect('D1', 'w1', 3)).toMatchObject({ id: 'D1', state: 'answered', answer: APPROVE })
+    vi.advanceTimersByTime(DECISION_LIMITS.taskGraceMs * 2)
+    expect(uncollected).toEqual([])
+    // a second look still reads it
+    expect(desk.collect('D1', 'w1', 4)).toMatchObject({ state: 'answered' })
+  })
+
+  it('an answer no poll collects within the grace is handed on to be mailed', () => {
+    const { desk, uncollected } = asked()
+    desk.answer('D1', DENY, 'not now', 'owner', 2)
+    vi.advanceTimersByTime(DECISION_LIMITS.taskGraceMs - 1)
+    expect(uncollected).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(uncollected).toEqual([expect.objectContaining({ id: 'D1', state: 'answered', answer: DENY, note: 'not now' })])
+  })
+
+  it('is collected only by the card that asked it', () => {
+    const { desk } = asked()
+    desk.answer('D1', APPROVE, undefined, 'owner', 2)
+    expect(desk.collect('D1', 'w2', 3)).toBeUndefined()
+    expect(desk.collect('D9', 'w1', 3)).toBeUndefined()
+  })
+
+  it('a poll expires a day-old question and takes it; a withdrawn one is never mailed', () => {
+    const { desk, uncollected } = asked()
+    const expired: Array<[Decision, unknown]> = []
+    desk.on('expired', (d: Decision, delivery: unknown) => expired.push([d, delivery]))
+    expect(desk.collect('D1', 'w1', DECISION_LIMITS.expiryMs)).toMatchObject({ state: 'expired' })
+    expect(expired).toEqual([[expect.objectContaining({ id: 'D1' }), 'task']])
+    vi.advanceTimersByTime(DECISION_LIMITS.taskGraceMs)
+    expect(uncollected).toEqual([])
+
+    desk.ask({ id: 'w2', title: 'Other' }, 'Gone?', undefined)
+    desk.asTask('D2')
+    desk.withdraw('w2')
+    desk.ask({ id: 'w3', title: 'Third' }, 'Moved?', undefined)
+    desk.asTask('D3')
+    desk.load() // another project: the list is emptied, the poll still learns the question was withdrawn
+    expect(desk.collect('D3', 'w3')).toMatchObject({ id: 'D3', state: 'withdrawn' })
+    vi.advanceTimersByTime(DECISION_LIMITS.taskGraceMs)
+    expect(uncollected).toEqual([])
   })
 })
 

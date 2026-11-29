@@ -33,7 +33,7 @@ import type { RoleLibrary } from './roles'
 import { filterRoles } from '@shared/roles'
 import { buildGateCommand, prepareLaunch } from './claude-launcher'
 import { GateKeeper, auditFile } from './gate'
-import { DecisionDesk } from './decisions'
+import { DecisionDesk, type Delivery } from './decisions'
 import { answersOf, askInput, decisionForMessage, decisionMessage, pendingMessage, DECISION_LIMITS, type Decision } from '@shared/decisions'
 import { PhoneDevices, PhoneServer, type PhoneHandlers } from './phone-server'
 import { PhoneUploads } from './phone-uploads'
@@ -760,11 +760,25 @@ export function createApiHandlers(ctx: MainContext, s: WindowSession): ApiHandle
       if (!r.ok) return r
       const id = r.decision.id
       s.autonomy.noteDecision(self, n.data.title, `asked (${id}): ${question.replace(/\s+/g, ' ').slice(0, 200)}${q.choices ? ` [${q.choices.join(' / ')}]` : ''}`)
+      // the card runs the call in the background (an MCP task): no wait, its poll reads the question (askState). Not
+      // during an Autonomous run: that keeps today's answer exactly (pending at once, the answer by mail)
+      if (input.task === true && !s.autonomy.on) {
+        s.decisions.asTask(id)
+        return { ok: true, id, task: true }
+      }
       // the owner is away during a run: no point holding the card's turn
       const d = s.autonomy.on ? undefined : await s.decisions.wait(id, DECISION_LIMITS.waitMs, signal)
       if (d && d.state === 'answered') return { ok: true, id, answered: true, text: decisionMessage(d) }
       if (d) return { ok: true, id, answered: false, text: decisionMessage(d) }
       return { ok: true, id, answered: false, text: pendingMessage(id, s.autonomy.on) }
+    },
+    askState: (self, id) => {
+      // a settled question read here is taken: it is not mailed as well
+      const d = s.decisions.collect(id, self)
+      if (!d) return { ok: false, error: `no question ${id.slice(0, 20)} of yours` }
+      // its answer already went as a board message: the background call ends with a pointer, not a second copy
+      if (s.decisions.wasMailed(d.id)) return { ok: true, state: d.state, text: `The owner's answer to ${d.id} was sent to you as a board message headed [owner decision ${d.id}]; read it with check_inbox if you have not.` }
+      return { ok: true, state: d.state, text: d.state === 'pending' ? '' : decisionMessage(d) }
     },
     ownerWords: (self) => ({ text: ownerWordsText(ownerWords.of(self), Date.now()) }),
     relayOwnerWords: (self, input) => {
@@ -1245,7 +1259,7 @@ function watchHandedAnswer(s: WindowSession, d: Decision): void {
   )
 }
 
-/** The owner's answer to a card's question: back as the waiting tool call's result, else as a board message from the owner. */
+/** The owner's answer to a card's question: back as the waiting tool call's result or to the card's task poll, else as a board message from the owner. */
 function answerDecision(s: WindowSession, id: string, answer: unknown, note: unknown, by: string): { ok: boolean; error?: string; warning?: string } {
   if (typeof answer !== 'string' || (note !== undefined && typeof note !== 'string')) return { ok: false, error: 'bad answer' }
   const r = s.decisions.answer(id, answer, note as string | undefined, by)
@@ -1258,13 +1272,29 @@ function answerDecision(s: WindowSession, id: string, answer: unknown, note: unk
     s.relay.answered(d.id, d.answer)
     return { ok: true }
   }
-  if (r.waited) {
-    watchHandedAnswer(s, d)
-    return forWarning ? { ok: true, warning: forWarning } : { ok: true }
-  }
+  if (r.delivery === 'call') watchHandedAnswer(s, d)
+  // 'task': the card's poll takes it, or the desk's 'uncollected' mails it after the grace (installDecisionMail)
+  if (r.delivery !== 'mail') return forWarning ? { ok: true, warning: forWarning } : { ok: true }
   const m = s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
   const warning = [m.ok ? '' : `answered, but the card was not told: ${m.error}`, forWarning].filter(Boolean).join(' ')
   return warning ? { ok: true, warning } : { ok: true }
+}
+
+/** Settled questions no ask_owner call took go to the card as board mail: expired ones, and task answers no poll collected. */
+export function installDecisionMail(s: WindowSession): void {
+  s.decisions.on('expired', (d: Decision, delivery: Delivery) => {
+    s.autonomy.noteDecision(d.card, d.title, `expired (${d.id})`)
+    if (s.relay?.owns(d.id)) return s.relay.answered(d.id, undefined)
+    // asked as a task: the card's poll takes it, or 'uncollected' below mails it
+    if (delivery !== 'task') s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
+    tellForCard(s, d)
+  })
+  // the card's Claude Code exited, restarted or cancelled the background call before it collected the answer
+  s.decisions.on('uncollected', (d: Decision) => {
+    if (!s.board.nodes.has(d.card)) return
+    log(`decision: ${d.card} did not collect ${d.id} (asked as a task); sent as a board message`)
+    s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
+  })
 }
 
 /** A question asked for another card (ask_owner for_card): that card hears the owner's answer from the owner. */
@@ -2537,12 +2567,7 @@ export function createSession(ctx: MainContext, win: BrowserWindow, board: Board
     if (p.status === 'needs-you') ctx.ouro?.boardChanged()
   })
   board.on('stop', (nodeId: string, message: string) => ctx.ouro?.stopped(nodeId, message))
-  s.decisions.on('expired', (d: Decision) => {
-    s.autonomy.noteDecision(d.card, d.title, `expired (${d.id})`)
-    if (s.relay?.owns(d.id)) return s.relay.answered(d.id, undefined)
-    s.mail.send({ from: OWNER, to: d.card, body: decisionMessage(d), kind: 'note' }, mailTopology(s.board))
-    tellForCard(s, d)
-  })
+  installDecisionMail(s)
   installWakeDelivery(ctx, s)
   // board mail wakes an asleep card; once it is up (idle) the nudge below hands it the mail
   s.mail.on('mail', (m: { to: string }) => wakeCard(ctx, s, m.to) || scheduleMailNudge(ctx, s, m.to))

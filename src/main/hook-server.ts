@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AgentEngine, HookEvent } from '@shared/types'
+import type { Decision } from '@shared/decisions'
 import type { LedgerApiResult, Task, TaskFilter, TaskInput, TaskPatch, TaskState } from '@shared/ledger'
 import { TASK_STATES } from '@shared/ledger'
 
@@ -26,8 +27,13 @@ export interface ApiHandlers {
   mailAck(id: string, self: string): { ok: boolean; error?: string }
   /** The caller's Claude Code inbox (its MCP server's CLAUDE_CODE_MESSAGING_SOCKET and token): text for the card goes in there. */
   registerInbox(self: string, socket: unknown, token: unknown): { ok: boolean; error?: string }
-  /** ask_owner: the caller's question to the owner; waits a while for the answer, else says it is pending. */
-  askOwner(self: string, input: { question?: unknown; choices?: unknown; for_card?: unknown }, signal?: AbortSignal): Promise<{ ok: true; id: string; answered: boolean; text: string } | { ok: false; error: string }>
+  /**
+   * ask_owner: the caller's question to the owner; waits a while for the answer, else says it is pending. task=true
+   * (the card runs the call in the background): asked without a wait, the card reads it with askState.
+   */
+  askOwner(self: string, input: { question?: unknown; choices?: unknown; for_card?: unknown; task?: boolean }, signal?: AbortSignal): Promise<{ ok: true; id: string; answered: boolean; text: string } | { ok: true; id: string; task: true } | { ok: false; error: string }>
+  /** One of the caller's own questions asked as a task: its state and, once settled, the text the card gets. */
+  askState(self: string, id: string): { ok: true; state: Decision['state']; text: string } | { ok: false; error: string }
   /** owner_words: the owner's own words typed or sent into the caller's card (Claude cards), newest first */
   ownerWords(self: string): { text: string }
   /** relay_owner_words: one of them passed on to another card as the owner's, exactly as written */
@@ -364,14 +370,19 @@ export class HookServer {
         return send(res, r.ok ? 200 : 400, r)
       }
       if (method === 'POST' && path === '/api/mail/ask') {
-        const body = (await readJson(req, 16_000)) as { question?: unknown; choices?: unknown; for_card?: unknown }
+        const body = (await readJson(req, 16_000)) as { question?: unknown; choices?: unknown; for_card?: unknown; task?: unknown }
         // a caller that hangs up (a cancelled tool call, a restarted card) stops waiting: a later answer then goes by mail
         const gone = new AbortController()
         res.on('close', () => {
           if (!res.writableEnded) gone.abort()
         })
-        const r = await api.askOwner(claimed, { question: body?.question, choices: body?.choices, for_card: body?.for_card }, gone.signal)
+        const r = await api.askOwner(claimed, { question: body?.question, choices: body?.choices, for_card: body?.for_card, task: body?.task === true }, gone.signal)
         return send(res, r.ok ? 200 : 400, r)
+      }
+      const asked = /^\/api\/mail\/ask\/([^/]+)$/.exec(path)
+      if (method === 'GET' && asked) {
+        const r = api.askState(claimed, decodeURIComponent(asked[1]))
+        return send(res, r.ok ? 200 : 404, r)
       }
       if (method === 'GET' && path === '/api/mail/owner-words') return send(res, 200, api.ownerWords(claimed))
       if (method === 'POST' && path === '/api/mail/owner-words/relay') {
@@ -412,7 +423,8 @@ export class HookServer {
       if (method === 'GET' && path === '/api/agents-wait') {
         const ids = (url.searchParams.get('ids') ?? '').split(',').filter(Boolean)
         const statuses = (url.searchParams.get('status') ?? 'done,needs-you,ended').split(',').filter(Boolean)
-        const timeout = Math.min(25_000, Math.max(1_000, Number(url.searchParams.get('timeout') ?? 20) * 1000))
+        // timeout=0: a look without a wait (wait_for_agents run in the background asks on every poll)
+        const timeout = Math.min(25_000, Math.max(0, Number(url.searchParams.get('timeout') ?? 20) * 1000))
         return send(res, 200, await api.waitForAgents(ids, statuses, timeout))
       }
       if (m && method === 'DELETE' && !m[2]) return send(res, (await api.removeAgent(decodeURIComponent(m[1]))) ? 200 : 404, { ok: true })

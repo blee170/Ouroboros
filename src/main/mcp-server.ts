@@ -2,9 +2,11 @@
  * Stdio MCP server launched by the Conductor's `claude --mcp-config`. Runs under
  * `ELECTRON_RUN_AS_NODE=1 <electron> mcp-server.js` and talks to the main process' local JSON API.
  * Never write to stdout here (it is the MCP transport).
+ * Serves both protocol eras: Claude Code opens with 2026-07-28 (server/discover), Codex, Gemini and Grok with the
+ * 2025 initialize handshake.
  */
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { CLIENT_CAPABILITIES_META_KEY, McpServer, ProtocolError, ProtocolErrorCode, type CallToolResult, type ServerContext } from '@modelcontextprotocol/server'
+import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -58,16 +60,97 @@ function text(value: unknown): { content: Array<{ type: 'text'; text: string }> 
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] }
 }
 
-const server = new McpServer({ name: 'ouroboros', version: '0.1.0' })
+// ---- background calls (MCP Tasks) ---------------------------------------------
+const TASKS = 'io.modelcontextprotocol/tasks'
+/** how often Claude Code looks at a background call, and how long it keeps one (its guidance for jobs over a minute) */
+const TASK_POLL_MS = 10_000
+const TASK_TTL_MS = 24 * 60 * 60 * 1000
+/** failed looks in a row (a minute at the poll interval) that end a background call with the error */
+const TASK_FAILURES = 6
+
+/**
+ * A tool call the client runs in the background: answered at once with a task, then looked at on each tasks/get
+ * until `check` has the tool's result. Kept per process, not per server instance (serveStdio may build more than one).
+ */
+interface BackgroundCall {
+  createdAt: string
+  updatedAt: string
+  /** one look at the app: the tool's result once there is one, undefined while it is still waiting */
+  check: () => Promise<CallToolResult | undefined>
+  /** absent while working */
+  done?: { status: 'completed'; result: CallToolResult } | { status: 'cancelled' }
+  /** looks that failed in a row */
+  failures?: number
+}
+const calls = new Map<string, BackgroundCall>()
+let waits = 0
+
+/** The calling client declared the MCP Tasks extension on this request (Claude Code does, on protocol 2026-07-28 only). */
+function runsInBackground(ctx: ServerContext): boolean {
+  const caps = (ctx.mcpReq.envelope as Record<string, { extensions?: Record<string, unknown> } | undefined> | undefined)?.[CLIENT_CAPABILITIES_META_KEY]
+  return Boolean(caps?.extensions?.[TASKS])
+}
+
+/** The task a background call answers with (a printable ASCII id of at most 128 characters, no spaces). */
+function background(id: string, check: BackgroundCall['check']): CallToolResult {
+  const taskId = id.replace(/[^\x21-\x7e]/g, '_').slice(0, 128)
+  const now = new Date()
+  for (const [k, c] of calls) if (now.getTime() - Date.parse(c.createdAt) > TASK_TTL_MS) calls.delete(k)
+  calls.set(taskId, { createdAt: now.toISOString(), updatedAt: now.toISOString(), check })
+  return { resultType: 'task', taskId, status: 'working', createdAt: now.toISOString(), lastUpdatedAt: now.toISOString(), ttlMs: TASK_TTL_MS, pollIntervalMs: TASK_POLL_MS } as unknown as CallToolResult
+}
+
+function callOf(taskId: string): BackgroundCall {
+  const call = calls.get(taskId)
+  if (!call) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `unknown task ${taskId.slice(0, 128)}`)
+  return call
+}
+
+async function getTask({ taskId }: { taskId: string }): Promise<Record<string, unknown>> {
+  const call = callOf(taskId)
+  if (!call.done) {
+    // a failed look (the app restarting, no window open for a moment) keeps the call running; only several in a row
+    // end it with the error, as the blocking call would have
+    const result = await call.check().then(
+      (r) => {
+        call.failures = 0
+        return r
+      },
+      (e: unknown): CallToolResult | undefined => {
+        call.failures = (call.failures ?? 0) + 1
+        log(`task ${taskId.slice(0, 60)}: look failed (${call.failures}/${TASK_FAILURES}): ${e instanceof Error ? e.message : String(e)}`)
+        return call.failures >= TASK_FAILURES ? { content: [{ type: 'text', text: e instanceof Error ? e.message : String(e) }], isError: true } : undefined
+      }
+    )
+    if (result && !call.done) {
+      call.done = { status: 'completed', result }
+      call.updatedAt = new Date().toISOString()
+    }
+  }
+  const { done } = call
+  return { resultType: 'complete', taskId, status: done?.status ?? 'working', createdAt: call.createdAt, lastUpdatedAt: call.updatedAt, ttlMs: TASK_TTL_MS, pollIntervalMs: TASK_POLL_MS, ...(done?.status === 'completed' ? { result: done.result } : {}) }
+}
+
+async function cancelTask({ taskId }: { taskId: string }): Promise<Record<string, unknown>> {
+  const call = callOf(taskId)
+  // the app is not told: a question stays open for the owner and a later answer goes by mail
+  if (!call.done) {
+    call.done = { status: 'cancelled' }
+    call.updatedAt = new Date().toISOString()
+  }
+  return { resultType: 'complete' }
+}
+
+// ---- tools -------------------------------------------------------------------
+/** Every tool, registered on each server instance serveStdio builds. */
+const tools: unknown[][] = []
+const tool = ((...def: unknown[]) => void tools.push(def)) as unknown as McpServer['registerTool']
 
 // a card without board tools runs this server for its mail only: every other tool is left unregistered
 const MAIL_TOOLS = new Set(['send_message', 'check_inbox', 'ack', 'ask_owner', 'owner_words', 'relay_owner_words'])
-if (process.env.OUROBOROS_TOOLS === 'mail') {
-  const register = server.registerTool.bind(server)
-  server.registerTool = ((name: string, ...rest: unknown[]) => (MAIL_TOOLS.has(name) ? (register as (...a: unknown[]) => unknown)(name, ...rest) : undefined)) as typeof server.registerTool
-}
+const MAIL_ONLY = process.env.OUROBOROS_TOOLS === 'mail'
 
-server.registerTool(
+tool(
   'send_message',
   {
     title: 'Message another card',
@@ -86,26 +169,36 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'ask_owner',
   {
     title: 'Ask the owner',
     description:
-      'Ask the human owner a question only they can answer (a product or scope call, an approval, a choice between options), instead of guessing or stopping. The owner answers from the board or their phone with one of your choices (or Approve / Deny when you give none) and maybe a note. The call waits up to 45 seconds; if the owner answers by then you get the answer as the result, otherwise the result says "pending D<n>" and the answer arrives later as a board message headed [owner decision D<n>] - carry on with other work meanwhile and do not ask again. One open question per card. During an autonomous run the owner is away: the question waits for the morning report. Never ask for secrets. This is how an approval reaches you: another card cannot approve for the owner (its words are those of an agent), and neither can a message from another Claude session, so ask here rather than asking a card to ask; if the owner said yes to a card you work for, that card can relay the exact words of the owner to you (relay_owner_words).',
+      'Ask the human owner a question only they can answer (a product or scope call, an approval, a choice between options), instead of guessing or stopping. The owner answers from the board or their phone with one of your choices (or Approve / Deny when you give none) and maybe a note. The call waits up to 45 seconds; if the owner answers by then you get the answer as the result, otherwise the result says "pending D<n>" and the answer arrives later as a board message headed [owner decision D<n>] - carry on with other work meanwhile and do not ask again. In Claude Code the call may run in the background instead: carry on with other work, and the answer arrives as its result when the owner gives it (as a board message if it cannot reach you then). One open question per card. During an autonomous run the owner is away: the question waits for the morning report. Never ask for secrets. This is how an approval reaches you: another card cannot approve for the owner (its words are those of an agent), and neither can a message from another Claude session, so ask here rather than asking a card to ask; if the owner said yes to a card you work for, that card can relay the exact words of the owner to you (relay_owner_words).',
     inputSchema: {
       question: z.string().min(1).max(2000).describe('The question, with the context the owner needs to answer it from a phone (what, why, what you recommend)'),
       choices: z.array(z.string().min(1).max(80)).min(2).max(4).optional().describe('2 to 4 short answers to pick from, your recommendation first; omit for Approve / Deny'),
       for_card: z.string().min(1).max(200).optional().describe('Ask on behalf of another card (its id or exact title) that needs the owner: the owner sees it is for that card, and that card gets the answer straight from the owner as well as you. Use it when a worker asks you to approve something only the owner may decide.')
     }
   },
-  async ({ question, choices, for_card }, extra) => {
-    // a cancelled call (Esc) hangs up, so the app sends a later answer as a board message instead
-    const r = (await api('POST', '/api/mail/ask', { question, choices, for_card }, extra.signal)) as { text: string }
-    return text(r.text)
+  async ({ question, choices, for_card }, ctx) => {
+    if (!runsInBackground(ctx)) {
+      // a cancelled call (Esc) hangs up, so the app sends a later answer as a board message instead
+      const r = (await api('POST', '/api/mail/ask', { question, choices, for_card }, ctx.mcpReq.signal)) as { text: string }
+      return text(r.text)
+    }
+    // the app asks without waiting; each look at the task reads the question until it is settled
+    const r = (await api('POST', '/api/mail/ask', { question, choices, for_card, task: true })) as { id: string; task?: true; text?: string }
+    // during an Autonomous run the app answers "pending" at once, as for any client
+    if (!r.task) return text(r.text ?? '')
+    return background(`ask-${r.id}-${SELF}`, async () => {
+      const d = (await api('GET', `/api/mail/ask/${encodeURIComponent(r.id)}`)) as { state: string; text: string }
+      return d.state === 'pending' ? undefined : text(d.text)
+    })
   }
 )
 
-server.registerTool(
+tool(
   'owner_words',
   {
     title: "The owner's own words in this card",
@@ -116,7 +209,7 @@ server.registerTool(
   async () => text(((await api('GET', '/api/mail/owner-words')) as { text: string }).text)
 )
 
-server.registerTool(
+tool(
   'relay_owner_words',
   {
     title: "Pass the owner's words to another card",
@@ -130,7 +223,7 @@ server.registerTool(
   async ({ id, to }) => text(((await api('POST', '/api/mail/owner-words/relay', { id, to })) as { text: string }).text)
 )
 
-server.registerTool(
+tool(
   'check_inbox',
   {
     title: 'Read your board mail',
@@ -146,7 +239,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'ack',
   {
     title: 'Acknowledge a message',
@@ -159,7 +252,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'list_agents',
   {
     title: 'List agents on the board',
@@ -173,7 +266,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'read_output',
   {
     title: 'Read an agent terminal',
@@ -186,7 +279,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'send_prompt',
   {
     title: 'Send a prompt to an agent',
@@ -200,7 +293,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'list_roles',
   {
     title: 'List specialist roles for cards',
@@ -221,7 +314,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'create_agent',
   {
     title: 'Create a new Claude Code agent card',
@@ -250,7 +343,7 @@ server.registerTool(
   async ({ report_to_me, kind, ...input }) => text(await api('POST', '/api/agents', { ...input, kind: kind ?? 'claude', report_to: report_to_me === false ? undefined : SELF || undefined }))
 )
 
-server.registerTool(
+tool(
   'remove_agent',
   { title: 'Close an agent card', description: 'Stop the card\'s process and remove it from the board (its worktree stays on disk).', inputSchema: { agent_id: z.string() } },
   async ({ agent_id }) => {
@@ -259,7 +352,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'set_board_tools',
   {
     title: 'Give or take a card the board tools',
@@ -273,7 +366,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'get_changes',
   {
     title: 'Uncommitted changes of a card',
@@ -289,7 +382,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'create_checkpoint',
   {
     title: "Git snapshot of a card's folder",
@@ -300,7 +393,7 @@ server.registerTool(
   async ({ agent_id, label }) => text(await api('POST', `/api/agents/${encodeURIComponent(agent_id)}/checkpoints`, { label }))
 )
 
-server.registerTool(
+tool(
   'list_checkpoints',
   {
     title: "Git snapshots of a card's folder",
@@ -310,7 +403,7 @@ server.registerTool(
   async ({ agent_id }) => text(await api('GET', `/api/agents/${encodeURIComponent(agent_id)}/checkpoints`))
 )
 
-server.registerTool(
+tool(
   'restore_checkpoint',
   {
     title: 'Restore a git snapshot',
@@ -322,7 +415,7 @@ server.registerTool(
     text(await api('POST', `/api/agents/${encodeURIComponent(agent_id)}/checkpoints/${encodeURIComponent(checkpoint_id)}/restore`, { move_head: Boolean(move_head) }))
 )
 
-server.registerTool(
+tool(
   'delete_checkpoint',
   {
     title: 'Delete a git snapshot',
@@ -332,24 +425,40 @@ server.registerTool(
   async ({ agent_id, checkpoint_id }) => text(await api('DELETE', `/api/agents/${encodeURIComponent(agent_id)}/checkpoints/${encodeURIComponent(checkpoint_id)}`))
 )
 
-server.registerTool(
+tool(
   'wait_for_agents',
   {
     title: 'Wait until agents finish',
     description:
-      'Block up to timeout_seconds (max 25) until at least one of the given agents reaches one of the statuses (default: done, needs-you, ended). Returns ready/pending lists with last messages. Call it in a loop instead of polling list_agents.',
+      'Block up to timeout_seconds (max 25) until at least one of the given agents reaches one of the statuses (default: done, needs-you, ended). Returns ready/pending lists with last messages. Call it in a loop instead of polling list_agents. In Claude Code the call may run in the background instead, with no timeout: carry on with other work, and the result arrives once at least one of them is ready, so do not call it again for the same agents meanwhile.',
     inputSchema: { agent_ids: z.array(z.string()).optional(), statuses: z.array(z.enum(['idle', 'working', 'needs-you', 'done', 'ended'])).optional(), timeout_seconds: z.number().int().min(1).max(25).optional() }
   },
-  async ({ agent_ids, statuses, timeout_seconds }) => {
+  async ({ agent_ids, statuses, timeout_seconds }, ctx) => {
     const q = new URLSearchParams()
     if (agent_ids?.length) q.set('ids', agent_ids.join(','))
     if (statuses?.length) q.set('status', statuses.join(','))
-    q.set('timeout', String(timeout_seconds ?? 20))
-    return text(await api('GET', `/api/agents-wait?${q.toString()}`))
+    if (!runsInBackground(ctx)) {
+      q.set('timeout', String(timeout_seconds ?? 20))
+      return text(await api('GET', `/api/agents-wait?${q.toString()}`))
+    }
+    // each look at the task asks without waiting (timeout=0) until one of them is ready
+    q.set('timeout', '0')
+    return background(`wait-${++waits}-${Date.now().toString(36)}`, async () => {
+      const r = (await api('GET', `/api/agents-wait?${q.toString()}`)) as { ready?: Array<{ id?: unknown }>; pending?: unknown[] }
+      // waiting on every card: the caller is one of them, and its own turn ending (it runs in the background now) is not news
+      const ready = agent_ids?.length ? (r.ready ?? []) : (r.ready ?? []).filter((a) => a.id !== SELF)
+      if (!agent_ids?.length) return ready.length ? text({ ...r, ready }) : undefined
+      // a card it waits on that is not on the board (removed, retired, a wrong id) is said to be gone; the wait goes on
+      // for the others, and ends only when none of them is left
+      const { agents } = (await api('GET', '/api/agents')) as { agents: Array<{ id: string }> }
+      const gone = agent_ids.filter((id) => !agents.some((a) => a.id === id))
+      if (ready.length || gone.length === agent_ids.length) return text(gone.length ? { ...r, ready, gone } : { ...r, ready })
+      return undefined
+    })
   }
 )
 
-server.registerTool(
+tool(
   'set_note',
   {
     title: 'Write a note card',
@@ -362,7 +471,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'post_discord',
   {
     title: 'Post to a Discord channel',
@@ -379,7 +488,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'handoff_to_grok_bot',
   {
     title: 'Hand a task to Grok Bot',
@@ -394,7 +503,7 @@ server.registerTool(
   async ({ task, context, bot }) => text(await api('POST', '/api/grok-bot', { task, context, bot }))
 )
 
-server.registerTool(
+tool(
   'list_grok_bots',
   {
     title: "List the owner's Grok Bots",
@@ -410,7 +519,7 @@ server.registerTool(
 const TASK_STATE = z.enum(['todo', 'doing', 'blocked', 'done', 'dropped'])
 const TASK_ID = z.string().max(8).describe('task id, e.g. T3')
 
-server.registerTool(
+tool(
   'task_create',
   {
     title: 'Add a task to the ledger',
@@ -427,7 +536,7 @@ server.registerTool(
   async ({ title, detail, parent, deps, owner }) => text(await api('POST', '/api/tasks', { title, detail, parent, deps, owner }))
 )
 
-server.registerTool(
+tool(
   'task_claim',
   {
     title: 'Claim a task for a card',
@@ -438,7 +547,7 @@ server.registerTool(
   async ({ task_id, agent_id }) => text(await api('POST', `/api/tasks/${encodeURIComponent(task_id)}/claim`, { agent_id }))
 )
 
-server.registerTool(
+tool(
   'task_update',
   {
     title: 'Update a task',
@@ -471,7 +580,7 @@ server.registerTool(
     text(await api('PATCH', `/api/tasks/${encodeURIComponent(task_id)}`, owner_action === undefined ? patch : { ...patch, ownerAction: owner_action }))
 )
 
-server.registerTool(
+tool(
   'task_list',
   {
     title: 'List the task ledger',
@@ -489,7 +598,7 @@ server.registerTool(
   }
 )
 
-server.registerTool(
+tool(
   'task_import_tickets',
   {
     title: 'Import /to-tickets files as tasks',
@@ -503,7 +612,7 @@ server.registerTool(
   async ({ feature, agent_id }) => text(((await api('POST', '/api/tickets/import', { feature, agent_id })) as { text: string }).text)
 )
 
-server.registerTool(
+tool(
   'tidy_board',
   {
     title: 'Close finished cards you dispatched',
@@ -515,12 +624,12 @@ server.registerTool(
 )
 
 // ---- handoff lines ---------------------------------------------------------
-server.registerTool(
+tool(
   'list_handoffs',
   { title: 'List handoff lines', description: 'Lines between agent cards: id, source/target (ids and titles), mode (auto|manual), condition, template, lastFiredAt.', inputSchema: {} },
   async () => text(await api('GET', '/api/handoffs'))
 )
-server.registerTool(
+tool(
   'connect_agents',
   {
     title: 'Draw a handoff line',
@@ -536,12 +645,12 @@ server.registerTool(
   },
   async ({ source_id, target_id, mode, template, condition }) => text(await api('POST', '/api/handoffs', { source: source_id, target: target_id, mode, template, condition }))
 )
-server.registerTool(
+tool(
   'remove_handoff',
   { title: 'Remove a handoff line', description: 'Delete a line by id.', inputSchema: { handoff_id: z.string() } },
   async ({ handoff_id }) => text(await api('DELETE', `/api/handoffs/${encodeURIComponent(handoff_id)}`))
 )
-server.registerTool(
+tool(
   'fire_handoff',
   { title: 'Fire a handoff line now', description: 'Send the line\'s rendered template to its target immediately, using the source\'s last reply.', inputSchema: { handoff_id: z.string() } },
   async ({ handoff_id }) => text(await api('POST', `/api/handoffs/${encodeURIComponent(handoff_id)}/fire`, {}))
@@ -550,57 +659,69 @@ server.registerTool(
 // ---- browser cards -------------------------------------------------------
 const BROWSER_NOTE = 'Browser cards are real Chromium views on the canvas; the user sees everything you do and can log in for you. Prefer browser_read over screenshots.'
 
-server.registerTool(
+tool(
   'browser_list',
   { title: 'List browser cards', description: `Browser cards on the board with id, title, url and ready flag. ${BROWSER_NOTE}`, inputSchema: {} },
   async () => text(await api('GET', '/api/browsers'))
 )
-server.registerTool(
+tool(
   'browser_open',
   { title: 'Open a browser card', description: 'Add a browser card to the canvas (optionally at a URL) and return its id. A card that already shows that URL is returned instead of a second copy.', inputSchema: { url: z.string().optional(), title: z.string().optional() } },
   async (input) => text(await api('POST', '/api/browsers', input))
 )
-server.registerTool(
+tool(
   'browser_navigate',
   { title: 'Navigate a browser card', description: 'Load a URL in a browser card. Returns the final URL.', inputSchema: { browser_id: z.string(), url: z.string() } },
   async ({ browser_id, url }) => text(await api('POST', `/api/browsers/${encodeURIComponent(browser_id)}/navigate`, { url }))
 )
-server.registerTool(
+tool(
   'browser_read',
   { title: 'Read a browser page', description: 'Current URL, title and visible text of the page (truncated to max_chars, default 20000).', inputSchema: { browser_id: z.string(), max_chars: z.number().int().min(500).max(200000).optional() } },
   async ({ browser_id, max_chars }) => text(await api('GET', `/api/browsers/${encodeURIComponent(browser_id)}/read?max=${max_chars ?? 20000}`))
 )
-server.registerTool(
+tool(
   'browser_links',
   { title: 'List links on the page', description: 'Anchor texts and hrefs on the current page.', inputSchema: { browser_id: z.string(), limit: z.number().int().min(1).max(500).optional() } },
   async ({ browser_id, limit }) => text(await api('GET', `/api/browsers/${encodeURIComponent(browser_id)}/links?limit=${limit ?? 100}`))
 )
-server.registerTool(
+tool(
   'browser_click',
   { title: 'Click something', description: 'Click an element by CSS selector or by its visible text (buttons, links, inputs).', inputSchema: { browser_id: z.string(), selector: z.string().optional(), text: z.string().optional() } },
   async ({ browser_id, selector, text: t }) => text(await api('POST', `/api/browsers/${encodeURIComponent(browser_id)}/click`, { selector, text: t }))
 )
-server.registerTool(
+tool(
   'browser_type',
   { title: 'Type into a field', description: 'Set the value of an input/textarea (by selector, else the focused or first text field) and optionally press Enter.', inputSchema: { browser_id: z.string(), text: z.string(), selector: z.string().optional(), submit: z.boolean().optional() } },
   async ({ browser_id, text: t, selector, submit }) => text(await api('POST', `/api/browsers/${encodeURIComponent(browser_id)}/type`, { selector, text: t, submit }))
 )
-server.registerTool(
+tool(
   'browser_bookmarks',
   { title: 'Owner bookmarks', description: 'Bookmarks from the owner\'s Chrome/Edge profiles (folder, title, url), optionally filtered by query. Use them to find the sites the owner already works with.', inputSchema: { query: z.string().optional() } },
   async ({ query }) => text(await api('GET', `/api/bookmarks${query ? `?q=${encodeURIComponent(query)}` : ''}`))
 )
-server.registerTool(
+tool(
   'browser_screenshot',
   { title: 'Screenshot a browser card', description: 'Capture the page to a PNG file and return its path (open it with the Read tool).', inputSchema: { browser_id: z.string() } },
   async ({ browser_id }) => text(await api('POST', `/api/browsers/${encodeURIComponent(browser_id)}/screenshot`, {}))
 )
 
+/** One server instance; serveStdio asks for one per connection era (and drops a 2026 probe when a 2025 client follows). */
+function createServer({ era }: { era: 'legacy' | 'modern' }): McpServer {
+  log(`serving ${era}`)
+  // tasks only for the 2026-07-28 era: a 2025-era client gets the capabilities and methods it always had
+  const server = new McpServer({ name: 'ouroboros', version: '0.1.0' }, era === 'modern' ? { capabilities: { extensions: { [TASKS]: {} } } } : undefined)
+  for (const def of tools) if (!MAIL_ONLY || MAIL_TOOLS.has(def[0] as string)) (server.registerTool as (...a: unknown[]) => unknown)(...def)
+  if (era === 'modern') {
+    const params = z.looseObject({ taskId: z.string() })
+    server.server.setRequestHandler('tasks/get', { params }, getTask)
+    server.server.setRequestHandler('tasks/cancel', { params }, cancelTask)
+  }
+  return server
+}
+
 async function main(): Promise<void> {
   log(`start node=${process.version} exec=${process.execPath} base=${BASE} self=${SELF}`)
-  const transport = new StdioServerTransport()
-  await server.connect(transport)
-  log('connected')
+  serveStdio(createServer, { onerror: (err) => log(`mcp: ${String(err?.stack ?? err)}`) })
   // Claude Code gives the servers it starts its inbox: the board puts text for this card there instead of typing it
   const inbox = process.env.CLAUDE_CODE_MESSAGING_SOCKET
   if (inbox && SELF) {

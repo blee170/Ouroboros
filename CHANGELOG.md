@@ -4,7 +4,7 @@ All notable changes to Ouroboros, newest first. Every entry names a GitHub Relea
 
 Each version lists what changed under **Added**, **Changed**, **Fixed**, **Security**, and what the release was **verified** with (the automated gate runs typecheck, build and the vitest suite on every push; "built-app probe" means a Playwright run against the packaged app; "not verified" is said when a feature was only unit-tested).
 
-## [Unreleased]
+## [0.20.9] — 2026-11-29
 
 ### Added
 - **Photos and files from the phone.** The phone page could only send text, so a screenshot or a document had no way to a card. A card's sheet now has *Attach a photo* and *Attach a file*: up to 6 files a message, 25 MB each, with text or alone. A file is uploaded to the PC as it is picked (it shows as a chip with Remove, and Retry if the upload failed) and is saved in the app's data folder under `phone-uploads`, in a folder of the card it is sent to, under a name the PC makes up: only the extension comes from the phone. The card's message ends with "These files were attached from the owner's phone and are saved on this PC:" and the paths. A Claude Code card gets a rule that lets it read its own folder of them, so it opens them without a permission prompt and cannot read another card's that way. A file never sent is deleted after 30 minutes and a sent one after 7 days; one phone has at most 12 unsent files and uploads at most 2 GB in 24 hours. An upload from a phone that is not paired, or bigger than the limit, is refused before its body is read, and the folder is never followed through a link or a junction.

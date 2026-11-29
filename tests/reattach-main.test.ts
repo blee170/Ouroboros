@@ -23,7 +23,8 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../src/main/diagnostics', async (importOriginal) => ({ ...(await importOriginal<object>()), log: vi.fn() }))
 // the launch line itself is not what these tests are about (and a role card's launch carries its role as the first message)
-vi.mock('../src/main/claude-launcher', async (importOriginal) => ({ ...(await importOriginal<object>()), prepareLaunch: () => ({ command: 'claude', initialPrompt: 'ROLE: you are the tester' }) }))
+const launches = vi.hoisted(() => [] as Array<{ nodeId: string; settingsExtra?: unknown }>)
+vi.mock('../src/main/claude-launcher', async (importOriginal) => ({ ...(await importOriginal<object>()), prepareLaunch: (p: { nodeId: string; settingsExtra?: unknown }) => (launches.push(p), { command: 'claude', initialPrompt: 'ROLE: you are the tester' }) }))
 // never read the owner's Claude sign-in files from a test
 vi.mock('../src/main/engines', async (importOriginal) => ({ ...(await importOriginal<object>()), claudeLoginFromFiles: () => false }))
 // an inbox that fails without being gone (too slow, an error after it opened): a real pipe on Windows always reports ok
@@ -32,12 +33,17 @@ vi.mock('../src/main/claude-inbox', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/main/claude-inbox')>()
   return { ...real, deliverInbox: (...a: Parameters<typeof real.deliverInbox>) => (failingInboxes.has(a[0].socket) ? Promise.resolve('failed' as const) : real.deliverInbox(...a)) }
 })
+// a WSL card's launch waits on this check: a test holds it back, then answers it
+const wslChecks = vi.hoisted(() => [] as Array<(r: { ok: boolean; missing: string[]; notes: string[] }) => void>)
+vi.mock('../src/main/wsl', async (importOriginal) => ({ ...(await importOriginal<object>()), wslPreflight: () => new Promise((resolve) => wslChecks.push(resolve)) }))
 
-const { registerIpc, createApiHandlers, wakeCard, registerInbox, sendPrompt, routeHook } = await import('../src/main/ipc')
+const { registerIpc, createApiHandlers, wakeCard, registerInbox, sendPrompt, routeHook, phoneHandlers, sleepCard } = await import('../src/main/ipc')
 const { Board } = await import('../src/main/board')
 const { IPC } = await import('../src/shared/protocol')
 const { log } = await import('../src/main/diagnostics')
 const { mapCodexNotify } = await import('../src/main/agent-hook')
+const { phoneFilesReadRule } = await import('../src/shared/phone')
+const { app } = await import('electron')
 
 const ROOT = join(tmpdir(), `ouro-reattach-none-${process.pid}`) // never created: no board file, readWorkspace gives null
 const OTHER = join(tmpdir(), `ouro-reattach-other-${process.pid}`)
@@ -58,6 +64,8 @@ const ptys = Object.assign(new EventEmitter(), {
 let crashed = false
 const sent: Array<[string, unknown]> = []
 let held: unknown[] = []
+/** cards whose board entry was changed outside the app: their launch is refused */
+const heldCards = new Set<string>()
 const board = new Board()
 const s = {
   id: 1,
@@ -68,8 +76,8 @@ const s = {
   ledger: { flush: vi.fn(), load: vi.fn(), cardStopped: vi.fn(), release: vi.fn(), data: { tasks: [] } },
   mail: { load: vi.fn(), hasUndelivered: () => false },
   routines: { load: vi.fn(), list: () => [] },
-  gate: { load: vi.fn() },
-  decisions: { load: vi.fn(() => []), withdraw: () => [] },
+  gate: { load: vi.fn(), pending: () => [] },
+  decisions: { load: vi.fn(() => []), withdraw: () => [], pending: () => [] },
   autonomy: { on: false, noteDecision: vi.fn(), permissionMode: (m: unknown) => m, settingsFragment: () => undefined, storedPermissionMode: (m: unknown) => m, dispatchRefusal: () => undefined, countDispatch: vi.fn(), promptRefusal: () => undefined },
   taskSync: undefined
 }
@@ -88,7 +96,7 @@ const ctx = {
   cliWatch: { on: vi.fn() },
   updater: { on: vi.fn() },
   store: { getSettings: () => ({}), getRecent: () => [], pushRecent: vi.fn() },
-  boardTrust: { isHeld: () => false, heldNow: () => held, check: () => [] },
+  boardTrust: { isHeld: (_root: string, id: string) => heldCards.has(id), heldNow: () => held, check: () => [] },
   hookServer: { baseUrl: 'http://127.0.0.1:9', port: 9, hookToken: () => 'h', apiToken: () => 'a', mailToken: () => 'm' },
   browsers: { has: () => true, get: () => undefined },
   tmpDir: tmpdir(),
@@ -238,6 +246,173 @@ describe('what main sends the page while it is dead is kept in main', () => {
     crashed = true
     const { id } = await createApiHandlers(ctx as never, s as never).browser.create({ title: 'Docs', url: 'https://example.com/docs' })
     expect(board.nodes.get(id)?.data).toMatchObject({ kind: 'browser', title: 'Docs', url: 'https://example.com/docs' })
+  })
+})
+
+describe("a Claude card's settings", () => {
+  it('let it read the files a phone sent to it, and no other card\'s', async () => {
+    boardWith([card('rd1', 'claude'), card('rd2', 'claude')])
+    for (const id of ['rd1', 'rd2']) expect(await call(IPC.claudeLaunch, { nodeId: id, cwd: ROOT, shell: 'cmd', cols: 80, rows: 24, kind: 'claude', engine: 'claude', claude: {}, title: id })).toEqual({ ok: true })
+    const allowed = (id: string): string[] | undefined => (launches.filter((l) => l.nodeId === id).at(-1)?.settingsExtra as { permissions: { allow?: string[] } }).permissions.allow
+    const uploads = join(app.getPath('userData'), 'phone-uploads')
+    expect(allowed('rd1')).toEqual([phoneFilesReadRule(join(uploads, 'rd1'))])
+    expect(allowed('rd2')).toEqual([phoneFilesReadRule(join(uploads, 'rd2'))])
+  })
+})
+
+describe('a Claude card launched for the phone', () => {
+  interface PhoneCard { id: string; status: string; promptable: boolean; refusal?: string; promptAt?: number; restartable: boolean; relaunch?: string }
+  const phone = phoneHandlers(ctx as never)
+  const view = (id: string): PhoneCard => (phone.board() as { cards: PhoneCard[] }).cards.find((c) => c.id === id)!
+  /** the page's launch of the card, with the card's own launch options */
+  const launch = (id: string, claude: Record<string, unknown> = {}) => call<Promise<{ ok: boolean; error?: string }>>(IPC.claudeLaunch, { nodeId: id, cwd: ROOT, shell: 'cmd', cols: 80, rows: 24, kind: 'claude', engine: 'claude', claude, title: id })
+  /** the options the card's latest launch was prepared with */
+  const launched = (id: string) => (launches.filter((l) => l.nodeId === id).at(-1) as unknown as { claude: { resume?: string; continue?: boolean; model?: string } }).claude
+  const exited = (id: string): void => {
+    alive.delete(id)
+    ptys.emit('exit', id, 1)
+  }
+
+  it('says why the PC refused its launch and offers the Restart again; a second refusal says so again', async () => {
+    boardWith([card('rf1', 'claude', { asleep: true, sessionId: 'sess-rf1' })])
+    heldCards.add('rf1')
+    try {
+      expect(phone.prompt('rf1', 'carry on', [])).toEqual({ ok: true }) // it wakes: the page launches it
+      expect(await launch('rf1')).toMatchObject({ ok: false, error: expect.stringMatching(/^held:/) })
+      const c = view('rf1')
+      expect(c).toMatchObject({ status: 'starting', promptable: false, restartable: true })
+      expect(c.refusal).toMatch(/^The PC did not start it: held:/)
+      expect(phone.prompt('rf1', 'hello', [])).toEqual({ ok: false, error: c.refusal })
+      expect(phone.restart('rf1', c.promptAt ?? 0)).toEqual({ ok: true })
+      expect(view('rf1').restartable).toBe(false) // asked for, until its launch
+      expect(await launch('rf1')).toMatchObject({ ok: false })
+      expect(view('rf1')).toMatchObject({ restartable: true, refusal: c.refusal })
+    } finally {
+      heldCards.delete('rf1')
+    }
+    expect(await launch('rf1')).toEqual({ ok: true })
+    expect(view('rf1')).toMatchObject({ status: 'starting', restartable: false })
+    expect(view('rf1').refusal).toBeUndefined()
+  })
+
+  it('a launch refused while an earlier one waits in the spawn queue does not mark the card once that one runs', async () => {
+    boardWith([card('rq0', 'claude'), card('rq1', 'claude', { status: 'ended', statusDetail: 'exited (1)', sessionId: 'sess-rq1' })])
+    await launch('rq0') // the gap after its spawn holds the next launch in the queue
+    const first = launch('rq1')
+    heldCards.add('rq1')
+    try {
+      expect(await launch('rq1')).toMatchObject({ ok: false }) // a Restart's launch, refused while the first one waits
+    } finally {
+      heldCards.delete('rq1')
+    }
+    expect(view('rq1').refusal).toMatch(/^The PC did not start it/)
+    expect(await first).toEqual({ ok: true })
+    expect(alive.has('rq1')).toBe(true)
+    expect(view('rq1')).toMatchObject({ status: 'starting', restartable: false })
+    expect(view('rq1').refusal).toBeUndefined()
+  })
+
+  it('a launch refused after another launch of the card spawned does not mark the running card', async () => {
+    boardWith([card('rw1', 'claude', { status: 'ended', statusDetail: 'exited (1)' })])
+    const waiting = launch('rw1', { wsl: true }) // waits on its WSL check
+    expect(await launch('rw1')).toEqual({ ok: true }) // another launch of the card spawns meanwhile
+    expect(alive.has('rw1')).toBe(true)
+    wslChecks.pop()!({ ok: false, missing: ['Claude Code inside Ubuntu.'], notes: [] })
+    expect(await waiting).toMatchObject({ ok: false, error: expect.stringMatching(/^WSL2 card not started/) })
+    expect(view('rw1')).toMatchObject({ status: 'starting', restartable: false })
+    expect(view('rw1').refusal).toBeUndefined()
+  })
+
+  it('a launch refused after the woken card spawned does not drop the message it was woken with', async () => {
+    boardWith([card('rw2', 'claude', { asleep: true, sessionId: 'sess-rw2' })])
+    expect(phone.prompt('rw2', 'carry on', [])).toEqual({ ok: true }) // it wakes: the page launches it
+    const waiting = launch('rw2', { wsl: true }) // another launch of the card waits on its WSL check
+    expect(await launch('rw2')).toEqual({ ok: true }) // the wake's launch spawns
+    wslChecks.pop()!({ ok: false, missing: ['Claude Code inside Ubuntu.'], notes: [] })
+    expect(await waiting).toMatchObject({ ok: false })
+    expect(vi.mocked(log).mock.calls.flat().join('\n')).not.toMatch(/the prompt it was woken with is dropped/)
+  })
+
+  it.each(['resume', 'clear'])('does not put a card to sleep right after /%s: the session main knows is the one it left', (reason) => {
+    const id = `sl-${reason}`
+    boardWith([card(id, 'claude', { status: 'done', statusDetail: 'finished responding', sessionId: `sess-${id}` })], [id])
+    board.applyHook(id, { hook_event_name: 'SessionEnd', reason, session_id: `sess-${id}` })
+    expect(view(id)).toMatchObject({ status: 'idle', promptable: true, restartable: false })
+    expect(sleepCard(ctx as never, s as never, id)).toMatchObject({ ok: false, error: expect.stringMatching(/left the conversation/) })
+    // a turn in the new conversation reports its session: it sleeps on that one
+    board.applyHook(id, { hook_event_name: 'UserPromptSubmit', session_id: `new-${id}` })
+    board.applyHook(id, { hook_event_name: 'Stop', session_id: `new-${id}` })
+    expect(sleepCard(ctx as never, s as never, id)).toEqual({ ok: true })
+    expect(board.nodes.get(id)?.data.sessionId).toBe(`new-${id}`)
+  })
+
+  it('resumes the session main knows for the one launch the phone asked for; the card’s own options stay as they are', async () => {
+    const own = { continue: true, model: 'opus' }
+    boardWith([card('pr1', 'claude', { status: 'ended', statusDetail: 'exited (1)', sessionId: 'sess-pr1', claude: own })])
+    expect(view('pr1')).toMatchObject({ restartable: true, relaunch: 'resume' })
+    expect(phone.restart('pr1', view('pr1').promptAt ?? 0)).toEqual({ ok: true })
+    expect(sent.filter(([ch]) => ch === IPC.boardUpdateNode).map(([, p]) => p)).toEqual([{ nodeId: 'pr1', data: {}, restart: true }])
+    expect(await launch('pr1', own)).toEqual({ ok: true })
+    expect(launched('pr1')).toMatchObject({ resume: 'sess-pr1', model: 'opus' })
+    expect(launched('pr1').continue).toBeFalsy()
+    expect(board.nodes.get('pr1')?.data.claude).toEqual(own)
+    // the launch after it (the PC's Restart) is the card's own again
+    expect(await launch('pr1', own)).toEqual({ ok: true })
+    expect(launched('pr1')).toMatchObject({ continue: true, model: 'opus' })
+    expect(launched('pr1').resume).toBeUndefined()
+  })
+
+  it('after a resume that did not come up, offers and runs the same resume again; the card’s own options stay as they are', async () => {
+    boardWith([card('pr2', 'claude', { status: 'ended', statusDetail: 'exited (1)', sessionId: 'sess-pr2', claude: { continue: true } })])
+    expect(phone.restart('pr2', view('pr2').promptAt ?? 0)).toEqual({ ok: true })
+    await launch('pr2', { continue: true })
+    expect(launched('pr2').resume).toBe('sess-pr2')
+    exited('pr2') // the session could not be resumed: the card shows its launch failure
+    const c = view('pr2')
+    expect(c).toMatchObject({ restartable: true, relaunch: 'resume' })
+    expect(phone.restart('pr2', c.promptAt ?? 0)).toEqual({ ok: true })
+    await launch('pr2', { continue: true })
+    expect(launched('pr2').resume).toBe('sess-pr2')
+    expect(launched('pr2').continue).toBeFalsy()
+    expect(board.nodes.get('pr2')?.data.claude).toEqual({ continue: true })
+  })
+
+  it('a refused launch drops the resume the phone asked for: the PC’s next own Restart uses the card’s options', async () => {
+    boardWith([card('pr4', 'claude', { status: 'ended', statusDetail: 'exited (1)', sessionId: 'sess-pr4', claude: { continue: true } })])
+    expect(phone.restart('pr4', view('pr4').promptAt ?? 0)).toEqual({ ok: true })
+    heldCards.add('pr4')
+    try {
+      expect(await launch('pr4', { continue: true })).toMatchObject({ ok: false })
+    } finally {
+      heldCards.delete('pr4')
+    }
+    expect(await launch('pr4', { continue: true })).toEqual({ ok: true })
+    expect(launched('pr4')).toMatchObject({ continue: true })
+    expect(launched('pr4').resume).toBeUndefined()
+  })
+
+  it('a card put to sleep forgets the resume it was owed', async () => {
+    const own = { continue: true }
+    boardWith([card('pr5', 'claude', { status: 'ended', statusDetail: 'exited (1)', sessionId: 'sess-pr5', claude: own })])
+    expect(phone.restart('pr5', view('pr5').promptAt ?? 0)).toEqual({ ok: true })
+    // say its page never ran that restart and the card is back up and done: the owner puts it to sleep
+    alive.add('pr5')
+    board.setPtyAlive('pr5', true)
+    board.setStatus('pr5', { status: 'done', statusDetail: 'finished responding' })
+    expect(sleepCard(ctx as never, s as never, 'pr5')).toEqual({ ok: true })
+    // whatever launches it next, the phone's resume is not owed any more
+    await launch('pr5', own)
+    expect(launched('pr5')).toMatchObject({ continue: true })
+    expect(launched('pr5').resume).toBeUndefined()
+  })
+
+  it('a removed card forgets the resume it was owed', async () => {
+    boardWith([card('pr3', 'claude', { status: 'ended', statusDetail: 'exited (1)', sessionId: 'sess-pr3' })])
+    expect(phone.restart('pr3', view('pr3').promptAt ?? 0)).toEqual({ ok: true })
+    await createApiHandlers(ctx as never, s as never).removeAgent('pr3')
+    boardWith([card('pr3', 'claude', { sessionId: 'sess-other' })]) // another card under the same id
+    await launch('pr3')
+    expect(launched('pr3').resume).toBeUndefined()
   })
 })
 

@@ -36,7 +36,8 @@ import { GateKeeper, auditFile } from './gate'
 import { DecisionDesk } from './decisions'
 import { answersOf, askInput, decisionForMessage, decisionMessage, pendingMessage, DECISION_LIMITS, type Decision } from '@shared/decisions'
 import { PhoneDevices, PhoneServer, type PhoneHandlers } from './phone-server'
-import { ANSWER_KEYS, DEFAULT_PHONE_PORT, PHONE_LIMITS, isPrivateLan, isTailscale, type PhoneSettingsView, type PhoneStatus } from '@shared/phone'
+import { PhoneUploads } from './phone-uploads'
+import { ANSWER_KEYS, DEFAULT_PHONE_PORT, PHONE_LIMITS, isPrivateLan, isTailscale, phoneFilesReadRule, phoneRestart, phoneSend, withPhoneFiles, type PhoneRestart, type PhoneSend, type PhoneSettingsView, type PhoneStatus } from '@shared/phone'
 import type { Approval } from '@shared/gate'
 import { ROLE_PROMPT_PREFIX, roleAsMessage } from './agent-launcher'
 import { setGlobalExternalHooks } from './external'
@@ -434,6 +435,20 @@ const wakePrompts = new Map<string, string[]>()
  */
 const restartsOwed = new Set<string>()
 
+/**
+ * Cards whose latest launch the PC refused (a held board file, an Autonomous run, a failed WSL check), with why. A
+ * refused launch reports no exit and leaves main's status as it was (a woken card stays starting): the phone says why
+ * and offers the Restart again. Cleared by the card's next launch, the spawn of its process, its sleep and its removal.
+ */
+const launchRefused = new Map<string, string>()
+
+/**
+ * Cards whose next launch resumes the session main knows: a phone's Restart, for that launch only. Nothing is written
+ * into the card's options (they stay the owner's: --continue, its own resume or none). Consumed by that launch; dropped
+ * when it is refused before that, when the card sleeps and when it is removed.
+ */
+const resumeOnce = new Set<string>()
+
 /** A woken card that will not come up: what it was woken with is dropped, not typed in at some later start. */
 export function dropWake(id: string, why: string): void {
   if (wakePrompts.delete(id)) log(`sleep: ${id} ${why}; the prompt it was woken with is dropped`)
@@ -471,6 +486,8 @@ function putToSleep(ctx: MainContext, s: WindowSession, id: string): void {
   transcripts.delete(id)
   launchOut.delete(id)
   launchFailed.delete(id)
+  launchRefused.delete(id)
+  resumeOnce.delete(id)
   trustAsked.delete(id)
   launchCommands.delete(id)
   clearTimeout(exitChecks.get(id))
@@ -641,6 +658,8 @@ function removeCard(ctx: MainContext, s: WindowSession, id: string): void {
   running.delete(id)
   wakePrompts.delete(id)
   restartsOwed.delete(id)
+  launchRefused.delete(id)
+  resumeOnce.delete(id)
   lastInputAt.delete(id)
   ctx.usage.forgetCard(id)
   forgetMail(id)
@@ -1288,13 +1307,52 @@ function ownerAnswerTask(s: WindowSession, id: string, choice: unknown, text: un
   return m.ok ? { ok: true } : { ok: true, warning: `Saved, but the card was not told: ${m.error}` }
 }
 
+/** Where the files a paired phone sends are saved; each Claude card may read its own folder in it, <dir>/<card id> (phoneFilesReadRule). */
+const phoneUploadsDir = (): string => join(app.getPath('userData'), 'phone-uploads')
+
 /** The phone companion: its server, with handlers on the current window. Off until the owner turns it on. */
 export function createPhone(ctx: MainContext): PhoneServer {
+  const uploads = new PhoneUploads(phoneUploadsDir(), { log })
+  return new PhoneServer(new PhoneDevices(join(app.getPath('userData'), 'phone-devices.json'), log), phoneHandlers(ctx), log, undefined, { uploads })
+}
+
+/** What the phone sees and may do, on the current window. */
+export function phoneHandlers(ctx: MainContext): PhoneHandlers {
   const win = (): WindowSession | undefined => ctx.windows.current()
-  const handlers: PhoneHandlers = {
+  // a card still waking has no process yet, and takes a prompt (it waits with the one it was woken with)
+  const sendFor = (s: WindowSession, n: { id: string; data: NodeData }): PhoneSend =>
+    phoneSend({
+      status: n.data.status,
+      statusDetail: n.data.statusDetail,
+      engine: n.data.engine,
+      asleep: n.data.asleep,
+      alive: ctx.ptys.isAlive(n.id) || wakePrompts.has(n.id),
+      launchFailed: launchFailed.has(n.id),
+      launchRefused: launchRefused.get(n.id),
+      runRefusal: (s.autonomy.on && s.autonomy.promptRefusal(n.data)) || undefined,
+      leadFull: Boolean(n.data.asleep && wakeRefusal(ctx, s, n.data.parentId))
+    })
+  const sendView = (s: WindowSession, n: Parameters<typeof sendFor>[1]): { promptable: boolean; wakes: boolean; refusal?: string } => {
+    const r = sendFor(s, n)
+    return 'refusal' in r ? { promptable: false, wakes: false, refusal: r.refusal } : { promptable: true, wakes: r.how === 'wake' }
+  }
+  // a restart asked for (restartsOwed) runs until the page's launch starts, then the launch itself (spawning)
+  const restartFor = (n: { id: string; data: NodeData }): PhoneRestart =>
+    phoneRestart({ status: n.data.status, engine: n.data.engine, asleep: n.data.asleep, waking: wakePrompts.has(n.id), restarting: restartsOwed.has(n.id) || spawning.has(n.id), alive: ctx.ptys.isAlive(n.id), launchFailed: launchFailed.has(n.id), launchRefused: launchRefused.get(n.id), sessionId: n.data.sessionId, claude: n.data.claude })
+  const restartView = (n: Parameters<typeof restartFor>[0]): { restartable: boolean; relaunch?: 'resume' | 'continue' | 'new' } => {
+    const r = restartFor(n)
+    return 'refusal' in r ? { restartable: false } : { restartable: true, relaunch: r.how }
+  }
+  // a waiting task as the board carries it: what the Inbox shows; its long parts wait for the task route
+  const taskItem = (w: WindowSession, t: Task, need: NonNullable<ReturnType<typeof ownerNeed>>) => {
+    const asker = t.ownerAction ? t.ownerAction.by : t.updatedBy
+    const by = asker && asker !== OWNER ? w.board.nodes.get(asker)?.data.title : undefined
+    return { id: `${w.id}-${t.id}`, title: t.title, kind: need.kind, ask: need.ask, ...(need.limit ? { limit: need.limit } : {}), ...(by ? { by } : {}), updatedAt: t.updatedAt, project: basename(w.board.projectRoot || '') }
+  }
+  return {
     board: () => {
       const s = win()
-      if (!s) return { project: '', autonomous: false, cards: [], approvals: [], decisions: [] }
+      if (!s) return { project: '', autonomous: false, cards: [], approvals: [], decisions: [], tasks: [] }
       const rank = (st: string | undefined): number => (st === 'needs-you' ? 0 : st === 'working' ? 1 : 2)
       const cards = [...s.board.nodes.values()]
         .filter((n) => n.data.kind === 'claude' || n.data.kind === 'conductor')
@@ -1308,7 +1366,8 @@ export function createPhone(ctx: MainContext): PhoneServer {
           // the trust dialog takes arrow keys, not the phone's 1 / 3 / Esc: it is answered in the card
           permission: n.data.status === 'needs-you' && (n.data.statusDetail ?? '').startsWith('permission') && !trustAsked.has(n.id),
           promptAt: n.data.lastEventAt,
-          promptable: n.data.status !== 'needs-you' && ctx.ptys.isAlive(n.id) && !launchFailed.has(n.id),
+          ...sendView(s, n),
+          ...restartView(n),
           // where it sits on the canvas, for the phone's map
           x: n.pos?.x,
           y: n.pos?.y
@@ -1317,22 +1376,31 @@ export function createPhone(ctx: MainContext): PhoneServer {
       // every window's requests, each id scoped to its window (each window counts A1, A2 … on its own)
       const approvals = ctx.windows.all().flatMap((w) => w.gate.pending().map((a) => ({ id: `${w.id}-${a.id}`, title: a.title, command: a.command, createdAt: a.createdAt, project: basename(w.board.projectRoot || '') })))
       const decisions = ctx.windows.all().flatMap((w) => w.decisions.pending().map((d) => ({ id: `${w.id}-${d.id}`, title: d.title, question: d.question, answers: answersOf(d), createdAt: d.createdAt, project: basename(w.board.projectRoot || '') })))
+      const tasks = ctx.windows.all().flatMap((w) =>
+        w.ledger.data.tasks.flatMap((t) => {
+          const need = ownerNeed(t)
+          return need ? [taskItem(w, t, need)] : []
+        })
+      )
       // how the agent cards are connected: handoff lines, and the card that dispatched each one
       const shown = new Set(cards.map((c) => c.id))
       const edges = [
         ...s.board.edges.filter((e) => shown.has(e.source) && shown.has(e.target)).map((e) => ({ from: e.source, to: e.target, kind: 'handoff', firedAt: e.data.lastFiredAt })),
         ...[...s.board.nodes.values()].filter((n) => n.data.parentId && shown.has(n.id) && shown.has(n.data.parentId)).map((n) => ({ from: n.data.parentId as string, to: n.id, kind: 'dispatch' }))
       ]
-      return { project: basename(s.board.projectRoot || ''), autonomous: s.autonomy.on, cards, edges, approvals, decisions }
+      return { project: basename(s.board.projectRoot || ''), autonomous: s.autonomy.on, cards, edges, approvals, decisions, tasks }
     },
-    prompt: (id, text) => {
+    prompt: (id, text, paths) => {
       const s = ctx.windows.forNode(id)
       const n = s?.board.nodes.get(id)
       if (!s || !n || (n.data.kind !== 'claude' && n.data.kind !== 'conductor')) return { ok: false, error: 'no such agent card' }
-      if (n.data.status === 'needs-you') return { ok: false, error: 'the card is waiting on a prompt: answer it first' }
-      // the owner wrote it on their paired phone: their own words once the card submits it
-      if (typeof text === 'string') ownerWords.sent(id, text, 'phone')
-      return sendPrompt(ctx, s, id, text) ? { ok: true } : { ok: false, error: 'not delivered (the card is not running, or the run does not allow it)' }
+      const how = sendFor(s, n)
+      if ('refusal' in how) return { ok: false, error: how.refusal }
+      // files go in as their paths after the text, as the PC composer types a file's path
+      const prompt = withPhoneFiles(text, paths)
+      // the owner wrote it on their paired phone: their own words once the card submits it (the prompt as composed)
+      ownerWords.sent(id, prompt, 'phone')
+      return sendPrompt(ctx, s, id, prompt) ? { ok: true } : { ok: false, error: 'not delivered (the card is not running, or the run does not allow it)' }
     },
     answer: (id, key, promptAt) => {
       const s = ctx.windows.forNode(id)
@@ -1346,6 +1414,23 @@ export function createPhone(ctx: MainContext): PhoneServer {
       ctx.ptys.write(id, ANSWER_KEYS[key])
       return { ok: true }
     },
+    restart: (id, promptAt) => {
+      const s = ctx.windows.forNode(id)
+      const n = s?.board.nodes.get(id)
+      if (!s || !n || (n.data.kind !== 'claude' && n.data.kind !== 'conductor')) return { ok: false, error: 'no such agent card' }
+      const r = restartFor(n)
+      if ('refusal' in r) return { ok: false, error: r.refusal }
+      // a card that never had an event has no time on the phone's screen: the page sends 0
+      if ((n.data.lastEventAt ?? 0) !== promptAt) return { ok: false, error: 'the card has moved on since this screen was loaded; look again' }
+      // a relaunch keeps the conversation: its next launch resumes the session we know, that launch only (the PC's own
+      // Restart button keeps launching with the card's options as they are)
+      if (n.data.sessionId) resumeOnce.add(id)
+      // the page kills the process and launches the card again. Owed until that launch, so a page that is dead or
+      // reloading launches it instead of taking the old shell back
+      restartsOwed.add(id)
+      sendToRenderer(s, IPC.boardUpdateNode, { nodeId: id, data: {}, restart: true })
+      return { ok: true }
+    },
     answerDecision: (scoped, answer, note, device) => {
       const m = /^(\d+)-(D\d+)$/.exec(scoped)
       const s = m ? ctx.windows.all().find((w) => String(w.id) === m[1]) : undefined
@@ -1355,6 +1440,16 @@ export function createPhone(ctx: MainContext): PhoneServer {
       const m = /^(\d+)-(A\d+)$/.exec(scoped)
       const s = m ? ctx.windows.all().find((w) => String(w.id) === m[1]) : undefined
       return s && m ? resolveApproval(s, m[2], approve) : { ok: false, error: 'that request is gone (its window was closed)' }
+    },
+    task: (scoped) => {
+      const w = needWindow(ctx, scoped)
+      const t = w?.s.ledger.data.tasks.find((x) => x.id === w.id)
+      const need = t && ownerNeed(t)
+      return w && t && need ? { ...taskItem(w.s, t, need), steps: need.steps, copy: need.copy, ...(need.check ? { check: need.check } : {}) } : undefined
+    },
+    answerTask: (scoped, choice, text, shownAt) => {
+      const w = needWindow(ctx, scoped)
+      return w ? ownerAnswerTask(w.s, w.id, choice, text, shownAt) : { ok: false, error: 'that task is gone (its window was closed)' }
     },
     notify: (event) => {
       // the only event so far: the phone joined the car; Ouro says ready once Discord will push it to the phone
@@ -1376,7 +1471,6 @@ export function createPhone(ctx: MainContext): PhoneServer {
       win()?.autonomy.notePhone(line)
     }
   }
-  return new PhoneServer(new PhoneDevices(join(app.getPath('userData'), 'phone-devices.json'), log), handlers, log)
 }
 
 /** Put one Grok Bot reply in front of the card that asked (or the Conductor when that card is gone). False: no one to tell yet. */
@@ -2979,14 +3073,22 @@ export function registerIpc(ctx: MainContext): void {
 
   ipcMain.handle(IPC.claudeLaunch, async (e, opts: ClaudeLaunchOptions) => {
     const r = await claudeLaunch(e, opts)
-    // a refused launch reports no exit: a card woken for it never comes up
-    if (!r.ok) dropWake(opts.nodeId, `launch refused (${r.error})`)
+    if (!r.ok) {
+      resumeOnce.delete(opts.nodeId) // owed to this launch only: the PC's next own Restart uses the card's options
+      // a refused launch reports no exit: a card woken for it never comes up. Not when another launch of the card
+      // spawned while this one waited on its WSL check: the card runs, and takes what it was woken with
+      if (!ptys.isAlive(opts.nodeId)) {
+        dropWake(opts.nodeId, `launch refused (${r.error})`)
+        launchRefused.set(opts.nodeId, r.error ?? 'unknown error')
+      }
+    }
     return r
   })
   const claudeLaunch = async (e: IpcMainInvokeEvent, opts: ClaudeLaunchOptions): Promise<{ ok: boolean; error?: string }> => {
     const s = sessionOf(e)
     if (!s) return { ok: false, error: 'no window' }
     restartsOwed.delete(opts.nodeId)
+    launchRefused.delete(opts.nodeId)
     if (ctx.boardTrust.isHeld(s.board.projectRoot, opts.nodeId)) return { ok: false, error: HELD_ERROR }
     // from here, before the WSL check: a reload during either wait finds the card starting
     const done = startSpawn(opts.nodeId)
@@ -3006,6 +3108,8 @@ export function registerIpc(ctx: MainContext): void {
       }
       // only a Claude card can be a phone card: the other engines have no deny rules to hold the rest back
       const phone = isPhoneCard({ engine, claude: opts.claude })
+      // a Restart from the phone: this launch alone resumes the session main knows (resumeOnce)
+      const resume = resumeOnce.delete(opts.nodeId) ? s.board.nodes.get(opts.nodeId)?.data.sessionId : undefined
       const prepared = prepareLaunch({
         nodeId: opts.nodeId,
         kind: opts.kind,
@@ -3013,6 +3117,7 @@ export function registerIpc(ctx: MainContext): void {
         // during an autonomous run every Claude launch is auto mode (plan stays plan), the owner's own cards included
         claude: {
           ...opts.claude,
+          ...(resume ? { resume, continue: undefined } : {}),
           permissionMode: s.autonomy.permissionMode(opts.claude.permissionMode) as ClaudeOptions['permissionMode'],
           // a card shown as a chat is told what the chat can draw (fixed text, Claude cards only)
           // a phone card carries the phone rules (fixed text); a card shown as a chat is told what the chat can draw (fixed text, Claude cards only)
@@ -3029,7 +3134,7 @@ export function registerIpc(ctx: MainContext): void {
         mcpScriptPath: ctx.mcpScriptPath,
         hookScriptPath: resolveHookScriptPath(),
         title: opts.title,
-        settingsExtra: cardSettingsExtra(s.autonomy.settingsFragment(gateCommandFor(hookServer.baseUrl, opts.nodeId, Boolean(wsl))), phoneDenyRules(phone)),
+        settingsExtra: cardSettingsExtra(s.autonomy.settingsFragment(gateCommandFor(hookServer.baseUrl, opts.nodeId, Boolean(wsl))), phoneDenyRules(phone), [phoneFilesReadRule(join(phoneUploadsDir(), opts.nodeId))]),
         autonomous: s.autonomy.on,
         wsl
       })
@@ -3062,6 +3167,8 @@ export function registerIpc(ctx: MainContext): void {
       // a restart: the process it replaces is killed without an exit event of its own, and its subagents with it
       endCardSubagents(s, opts.nodeId)
       await throttledSpawn(() => ptys.spawn({ nodeId: opts.nodeId, cwd: opts.cwd, shell, cols: opts.cols, rows: opts.rows, initialCommand: prepared.command, env: launchEnv, omitEnv }))
+      // it runs: a later launch refused while this one waited in the queue is not about this process
+      launchRefused.delete(opts.nodeId)
       s.board.setPtyAlive(opts.nodeId, true)
       s.board.setStatus(opts.nodeId, { status: 'starting', statusDetail: `launching ${engine}` })
       if (prepared.initialPrompt) {

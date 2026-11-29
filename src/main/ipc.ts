@@ -16,7 +16,7 @@ import { stripAnsi, tailLines } from '@shared/ansi'
 import { detectClaudeReady, detectLaunchExit, detectMissingCommand, detectTrustQuestion, endsAtShellPrompt, failureOf } from '@shared/status'
 import { cliReported, feedShellWatch, newShellWatch, shellIsBack, type ShellWatch } from '@shared/shell-back'
 import { BoardDone, Burst, NEEDS_YOU_REPEAT_MS, SETTLE_MS, announceSettings, firstLine, langFor, ownerMarker, phrase, readAloudText, stopAnnouncement, type AnnouncePayload } from '@shared/announce'
-import type { Board, NodeMeta } from './board'
+import { folderOf, type Board, type NodeMeta } from './board'
 import { findBriefUrl, urlKey } from './briefs'
 import { sendToGrokBot } from './grokbot'
 import { GrokReplyServer, ReplyStore, type ReplyHandler } from './grok-reply'
@@ -79,6 +79,7 @@ import { cardGitHubEnv, claudeConfigDirOf, claudeEnvKeysToStrip, claudeLoginFrom
 import { readWorkspace, saveLedger, saveWorkspace, UserStore, WORKSPACE_FILE } from './workspace-store'
 import type { BoardTrust } from './board-trust'
 import { Ledger } from './ledger'
+import { importTicketsFor, ticketSetsOn } from './tickets'
 import { DEFAULT_STALL_MINUTES, newWatchdogState, watchdogReports } from '@shared/watchdog'
 import type { UsageMonitor } from './usage'
 import { OWNER, cleanLine, cleanText, formatTasks, toApiResult, type Task, type TaskInput, type TaskPatch } from '@shared/ledger'
@@ -677,11 +678,6 @@ function removeCard(ctx: MainContext, s: WindowSession, id: string): void {
   sendToRenderer(s, IPC.boardRemoveNode, id)
 }
 
-/** The folder a card's git operations apply to: its worktree, else its cwd, else the project. */
-function folderOf(board: Board, n: { data: NodeData }): string {
-  return n.data.worktree?.path || n.data.cwd || board.projectRoot
-}
-
 /**
  * A card or external session in any window still editing `folder` (or a folder inside / around it): working, or
  * stopped mid-turn at a permission prompt or a question. Conductors and team leads only orchestrate, so they do not count.
@@ -878,6 +874,7 @@ export function createApiHandlers(ctx: MainContext, s: WindowSession): ApiHandle
       if (patch.owner && !board.nodes.has(patch.owner)) return { ok: false, error: `no card ${patch.owner}` }
       return toApiResult(s.ledger.update(id, patch, by))
     },
+    ticketsImport: (input, self) => importTicketsFor(board, s.ledger, input, self),
     listHandoffs: () =>
       board.edges.map((e) => ({
         id: e.id,
@@ -3542,6 +3539,17 @@ export function registerIpc(ctx: MainContext): void {
   ipcMain.handle(IPC.tasksOwner, (e, id: unknown, choice: unknown, text: unknown, shownAt: unknown) => {
     const s = sessionOf(e)
     return s && typeof id === 'string' ? ownerAnswerTask(s, id, choice, text, shownAt) : { ok: false, error: 'no window' }
+  })
+  ipcMain.handle(IPC.tasksTicketSets, (e) => {
+    const s = sessionOf(e)
+    return s ? ticketSetsOn(s.board) : []
+  })
+  // no caller card: the tasks are the tickets', since the owner pressed the button but a model wrote the text
+  ipcMain.handle(IPC.tasksImportTickets, (e, feature: unknown, cardId: unknown) => {
+    const s = sessionOf(e)
+    if (!s) return { ok: false, error: 'no window' }
+    if (typeof feature !== 'string') return { ok: false, error: 'feature is the name of a ticket set (a folder under .scratch), as text' }
+    return s.api.ticketsImport({ feature, agent_id: typeof cardId === 'string' && cardId ? cardId : undefined }, undefined)
   })
   // Ctrl+V in a terminal card: xterm would send ^V to the CLI and no DOM paste event would fire, so the
   // renderer asks for the clipboard here (Electron reads Windows bitmaps reliably)

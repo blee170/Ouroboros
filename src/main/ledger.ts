@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { AgentStatusPayload } from '@shared/protocol'
 import { claimTask, createTask, emptyLedger, filterTasks, releaseTasksOf, sanitizeLedger, updateTask, type LedgerData, type LedgerResult, type Task, type TaskFilter, type TaskInput, type TaskPatch } from '@shared/ledger'
+import { importTickets as foldTickets, type TicketImport, type TicketSet } from '@shared/tickets'
 import type { Board } from './board'
 
 /** A card that ended and did not come back within this long has its doing tasks released (a restart brings it back sooner). */
@@ -92,6 +93,13 @@ export class Ledger extends EventEmitter {
 
   update(id: string, patch: TaskPatch, by: string): LedgerResult {
     return this.commit(updateTask(this.data, id, patch, by))
+  }
+
+  /** A /to-tickets import (shared/tickets.ts): all of it as one change, or none. */
+  importTickets(set: TicketSet, by: string): TicketImport {
+    const r = foldTickets(this.data, set, by)
+    if (r.ok && (r.created.length || r.updated.length)) this.set(r.data)
+    return r
   }
 
   /** A card is gone: its doing tasks go back to todo. Returns the released ids. */

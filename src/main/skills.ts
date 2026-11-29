@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { SkillEntry } from '@shared/protocol'
 
 /** Claude Code's own commands that are always there (the ones the picker should offer). */
@@ -41,22 +41,52 @@ function frontmatter(file: string): { name?: string; description?: string } {
   return { name: get('name'), description: get('description') }
 }
 
+/** A folder's entries, or none when the path is missing or is no folder (a manifest may name a file). */
+function entriesOf(dir: string): Dirent[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+}
+
 function commandsIn(dir: string, prefix: string, source: SkillEntry['source'], out: SkillEntry[]): void {
-  if (!existsSync(dir)) return
-  for (const f of readdirSync(dir, { withFileTypes: true })) {
+  for (const f of entriesOf(dir)) {
     if (f.isDirectory()) commandsIn(join(dir, f.name), prefix, source, out)
     else if (f.name.endsWith('.md')) out.push({ name: prefix + basename(f.name, '.md'), description: frontmatter(join(dir, f.name)).description, source })
   }
 }
 
+function skillAt(dir: string, prefix: string, source: SkillEntry['source'], out: SkillEntry[]): boolean {
+  const file = join(dir, 'SKILL.md')
+  if (!existsSync(file)) return false
+  const fm = frontmatter(file)
+  out.push({ name: prefix + (fm.name || basename(dir)), description: fm.description, source })
+  return true
+}
+
 function skillsIn(dir: string, prefix: string, source: SkillEntry['source'], out: SkillEntry[]): void {
-  if (!existsSync(dir)) return
-  for (const f of readdirSync(dir, { withFileTypes: true })) {
-    if (!f.isDirectory()) continue
-    const file = join(dir, f.name, 'SKILL.md')
-    if (!existsSync(file)) continue
-    const fm = frontmatter(file)
-    out.push({ name: prefix + (fm.name || f.name), description: fm.description, source })
+  for (const f of entriesOf(dir)) if (f.isDirectory()) skillAt(join(dir, f.name), prefix, source, out)
+}
+
+/**
+ * The skill paths a plugin's .claude-plugin/plugin.json names (a string or a list): a folder with a SKILL.md is one
+ * skill, any other a folder of skill folders. Only these: a repository keeps unlisted groups (deprecated, in-progress)
+ * next to the listed ones, and a path that leaves the plugin's folder is not the plugin's.
+ */
+function manifestSkills(root: string, prefix: string, out: SkillEntry[]): void {
+  let paths: unknown
+  try {
+    paths = (JSON.parse(readFileSync(join(root, '.claude-plugin', 'plugin.json'), 'utf8')) as { skills?: unknown }).skills
+  } catch {
+    return
+  }
+  for (const p of typeof paths === 'string' ? [paths] : Array.isArray(paths) ? paths : []) {
+    if (typeof p !== 'string') continue
+    const dir = resolve(root, p)
+    const rel = relative(root, dir)
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue
+    if (!skillAt(dir, prefix, 'plugin', out)) skillsIn(dir, prefix, 'plugin', out)
   }
 }
 
@@ -80,6 +110,7 @@ export function listSkillsIn(o: { configDir: string; cwd: string }): SkillEntry[
       if (!plugin || !root) continue
       commandsIn(join(root, 'commands'), `${plugin}:`, 'plugin', out)
       skillsIn(join(root, 'skills'), `${plugin}:`, 'plugin', out)
+      manifestSkills(root, `${plugin}:`, out)
     }
   } catch {
     /* no plugins */

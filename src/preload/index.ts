@@ -142,7 +142,9 @@ const api: OuroborosApi = {
     create: (input) => ipcRenderer.invoke(IPC.tasksCreate, input),
     update: (id, patch) => ipcRenderer.invoke(IPC.tasksUpdate, id, patch),
     owner: (id, choice, text, shownAt) => ipcRenderer.invoke(IPC.tasksOwner, id, choice, text, shownAt),
-    onChange: (cb) => on(IPC.tasksChanged, cb)
+    onChange: (cb) => on(IPC.tasksChanged, cb),
+    ticketSets: () => ipcRenderer.invoke(IPC.tasksTicketSets),
+    importTickets: (feature, cardId) => ipcRenderer.invoke(IPC.tasksImportTickets, feature, cardId)
   },
   mail: {
     list: () => ipcRenderer.invoke(IPC.mailList),

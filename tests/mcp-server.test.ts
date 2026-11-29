@@ -46,6 +46,7 @@ describe('bundled mcp server', () => {
         else if (req.url === '/api/tasks/T1/claim' && req.method === 'POST') res.end(JSON.stringify({ ok: true, task: { id: 'T1', state: 'doing', owner: 'a1' } }))
         else if (req.url === '/api/tasks/T1' && req.method === 'PATCH') res.writeHead(400).end(JSON.stringify({ ok: false, error: 'done needs a result: what was done and how it was checked' }))
         else if (req.url?.startsWith('/api/tasks') && req.method === 'GET') res.end(JSON.stringify({ text: '1 tasks: 0 todo · 1 doing · 0 blocked · 0 done · 0 dropped\nT1 [doing] plan · owner: A', tasks: [] }))
+        else if (req.url === '/api/tickets/import' && req.method === 'POST') res.end(JSON.stringify({ ok: true, text: 'Tickets from drafts: 2 created, 0 updated, 0 unchanged.' }))
         else res.writeHead(404).end('{"error":"nf"}')
       })
     })
@@ -59,7 +60,7 @@ describe('bundled mcp server', () => {
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(transport)
     const tools = await client.listTools()
-    expect(tools.tools.map((t) => t.name).sort()).toEqual(['ack', 'ask_owner', 'browser_bookmarks', 'browser_click', 'browser_links', 'browser_list', 'browser_navigate', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_type', 'check_inbox', 'connect_agents', 'create_agent', 'create_checkpoint', 'delete_checkpoint', 'fire_handoff', 'get_changes', 'handoff_to_grok_bot', 'list_agents', 'list_checkpoints', 'list_grok_bots', 'list_handoffs', 'list_roles', 'owner_words', 'post_discord', 'read_output', 'relay_owner_words', 'remove_agent', 'remove_handoff', 'restore_checkpoint', 'send_message', 'send_prompt', 'set_board_tools', 'set_note', 'task_claim', 'task_create', 'task_list', 'task_update', 'tidy_board', 'wait_for_agents'])
+    expect(tools.tools.map((t) => t.name).sort()).toEqual(['ack', 'ask_owner', 'browser_bookmarks', 'browser_click', 'browser_links', 'browser_list', 'browser_navigate', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_type', 'check_inbox', 'connect_agents', 'create_agent', 'create_checkpoint', 'delete_checkpoint', 'fire_handoff', 'get_changes', 'handoff_to_grok_bot', 'list_agents', 'list_checkpoints', 'list_grok_bots', 'list_handoffs', 'list_roles', 'owner_words', 'post_discord', 'read_output', 'relay_owner_words', 'remove_agent', 'remove_handoff', 'restore_checkpoint', 'send_message', 'send_prompt', 'set_board_tools', 'set_note', 'task_claim', 'task_create', 'task_import_tickets', 'task_list', 'task_update', 'tidy_board', 'wait_for_agents'])
     // the title limit is in the schema the model reads, so it is not found out by a refused call
     for (const name of ['task_create', 'task_update']) {
       const props = (tools.tools.find((t) => t.name === name)!.inputSchema as { properties: Record<string, { description?: string; maxLength?: number }> }).properties
@@ -120,6 +121,9 @@ describe('bundled mcp server', () => {
     const tl = await client.callTool({ name: 'task_list', arguments: { owner: 'a1', all: true } })
     expect((tl.content as Array<{ text: string }>)[0].text).toBe('1 tasks: 0 todo · 1 doing · 0 blocked · 0 done · 0 dropped\nT1 [doing] plan · owner: A')
     expect(calls.find((c) => c.url.startsWith('/api/tasks?'))?.url).toBe('/api/tasks?owner=a1&all=1')
+    const ti = await client.callTool({ name: 'task_import_tickets', arguments: { feature: 'drafts', agent_id: 'a1' } })
+    expect((ti.content as Array<{ text: string }>)[0].text).toBe('Tickets from drafts: 2 created, 0 updated, 0 unchanged.')
+    expect(calls.find((c) => c.url === '/api/tickets/import')).toMatchObject({ method: 'POST', body: '{"feature":"drafts","agent_id":"a1"}' })
 
     await client.close()
     server.close()

@@ -426,6 +426,15 @@ describe('appInfo.initialProject', () => {
   })
 })
 
+describe('tasks.importTickets from the Tasks tab', () => {
+  it('a feature that is no text says so, not that there is no window', () => {
+    const r = call<{ ok: boolean; error: string }>(IPC.tasksImportTickets, 7)
+    expect(r.ok).toBe(false)
+    expect(r.error).not.toBe('no window')
+    expect(r.error).toMatch(/feature/)
+  })
+})
+
 describe("a restarted card's inbox", () => {
   const pipe = (n: string): string => (process.platform === 'win32' ? `\\\\.\\pipe\\LOCAL\\cc-msg-restarttest-${n}-${process.pid}` : join(tmpdir(), `cc-msg-restarttest-${n}-${process.pid}`))
   it('is accepted: the inbox of the process the Restart replaced is forgotten (a Restart reports no pty exit)', async () => {

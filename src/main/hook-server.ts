@@ -92,6 +92,8 @@ export interface ApiHandlers {
   /** Claim for agent_id (default: the caller); refused while a dependency is not done or a live card owns it. */
   taskClaim(id: string, agentId: string | undefined, self?: string): LedgerApiResult
   taskUpdate(id: string, patch: TaskPatch, by: string): LedgerApiResult
+  /** task_import_tickets: /to-tickets files from agent_id's folder (default the caller's), then the project's; no path is taken from the caller */
+  ticketsImport(input: { feature?: string; agent_id?: string }, self: string | undefined): { ok: true; text: string } | { ok: false; error: string }
   listHandoffs(): unknown
   createHandoff(input: { source: string; target: string; mode?: 'auto' | 'manual'; template?: string; condition?: string }): { id: string } | { error: string }
   removeHandoff(id: string): boolean
@@ -491,6 +493,13 @@ export class HookServer {
         } catch (err) {
           return send(res, 400, { error: (err as Error).message })
         }
+      }
+      if (path === '/api/tickets/import' && method === 'POST') {
+        const body = ((await readJson(req, 4_000)) ?? {}) as { feature?: unknown; agent_id?: unknown }
+        const given = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
+        if ((body.feature !== undefined && typeof body.feature !== 'string') || (body.agent_id !== undefined && typeof body.agent_id !== 'string')) return send(res, 400, { error: 'feature and agent_id are strings' })
+        const r = api.ticketsImport({ feature: given(body.feature), agent_id: given(body.agent_id) }, self)
+        return send(res, r.ok ? 200 : 400, r)
       }
       if (path === '/api/tasks') {
         if (method === 'GET') {

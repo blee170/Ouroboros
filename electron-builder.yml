@@ -50,3 +50,6 @@ linux:
 extraResources:
   - from: resources/icon.png
     to: icon.png
+  # the Conductor's skills, served by the board's MCP server (resolveSkillsDir)
+  - from: resources/skills
+    to: skills

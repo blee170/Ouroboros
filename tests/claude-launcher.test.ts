@@ -185,6 +185,23 @@ describe('card tokens at launch', () => {
 })
 })
 
+describe('skills folder at launch', () => {
+  it("names the skills folder to the board server of the Conductor and board-tools cards, never to a mail-only card's", () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ouro-skills-launch-'))
+    try {
+      const skillsDir = 'C:\\App\\resources\\skills'
+      const p = { shell: 'powershell.exe', baseUrl: 'http://127.0.0.1:1', token: 't', apiToken: 'api-t', mailToken: 'mail-t', tmpDir, execPath: 'x', mcpScriptPath: 'm.js', skillsDir }
+      const env = (l: { mcpConfigPath?: string }): Record<string, string> => (JSON.parse(readFileSync(l.mcpConfigPath!, 'utf8')) as { mcpServers: { ouroboros: { env: Record<string, string> } } }).mcpServers.ouroboros.env
+      expect(env(prepareLaunch({ ...p, nodeId: 'c1', kind: 'conductor', claude: {} })).OUROBOROS_SKILLS_DIR).toBe(skillsDir)
+      expect(env(prepareLaunch({ ...p, nodeId: 'w1', kind: 'claude', claude: { boardTools: true } })).OUROBOROS_SKILLS_DIR).toBe(skillsDir)
+      expect(env(prepareLaunch({ ...p, nodeId: 'w2', kind: 'claude', claude: {} })).OUROBOROS_SKILLS_DIR).toBeUndefined()
+      expect(env(prepareLaunch({ ...p, skillsDir: undefined, nodeId: 'c2', kind: 'conductor', claude: {} })).OUROBOROS_SKILLS_DIR).toBeUndefined()
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('the Conductor prompt names its tools the way Claude Code knows them', () => {
   it('says the full name carries the server prefix, so a bare create_agent is not tried first', () => {
     expect(CONDUCTOR_SYSTEM_PROMPT).toContain('mcp__ouroboros__create_agent, not create_agent')

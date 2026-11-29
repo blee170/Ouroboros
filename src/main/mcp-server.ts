@@ -7,6 +7,8 @@
  */
 import { CLIENT_CAPABILITIES_META_KEY, McpServer, ProtocolError, ProtocolErrorCode, type CallToolResult, type ServerContext } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
+import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills'
+import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node'
 import { z } from 'zod'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -705,22 +707,42 @@ tool(
   async ({ browser_id }) => text(await api('POST', `/api/browsers/${encodeURIComponent(browser_id)}/screenshot`, {}))
 )
 
+// ---- skills (MCP Skills extension) ------------------------------------------
+/**
+ * The Conductor's skills (pipeline, owner-action, checkpoints) from the folder the card's launch names, for a server
+ * with board tools; Claude Code lists them as /ouroboros:<name>. Loaded once per process. A missing folder serves no
+ * skills and a malformed skill is skipped: the tools are served either way, and the reason goes to the log.
+ */
+async function loadSkillCatalog(): Promise<SkillCatalog | undefined> {
+  const dir = process.env.OUROBOROS_SKILLS_DIR
+  if (!dir || MAIL_ONLY) return undefined
+  try {
+    return await loadSkills(dir, { onWarning: (w) => log(`skills: ${w.path}: ${w.message}`) })
+  } catch (e) {
+    log(`skills not served: ${e instanceof Error ? e.message : String(e)}`)
+    return undefined
+  }
+}
+let skills: SkillCatalog | undefined
+
 /** One server instance; serveStdio asks for one per connection era (and drops a 2026 probe when a 2025 client follows). */
 function createServer({ era }: { era: 'legacy' | 'modern' }): McpServer {
   log(`serving ${era}`)
-  // tasks only for the 2026-07-28 era: a 2025-era client gets the capabilities and methods it always had
+  // tasks and skills only for the 2026-07-28 era: a 2025-era client gets the capabilities and methods it always had
   const server = new McpServer({ name: 'ouroboros', version: '0.1.0' }, era === 'modern' ? { capabilities: { extensions: { [TASKS]: {} } } } : undefined)
   for (const def of tools) if (!MAIL_ONLY || MAIL_TOOLS.has(def[0] as string)) (server.registerTool as (...a: unknown[]) => unknown)(...def)
   if (era === 'modern') {
     const params = z.looseObject({ taskId: z.string() })
     server.server.setRequestHandler('tasks/get', { params }, getTask)
     server.server.setRequestHandler('tasks/cancel', { params }, cancelTask)
+    skills?.attach(server)
   }
   return server
 }
 
 async function main(): Promise<void> {
   log(`start node=${process.version} exec=${process.execPath} base=${BASE} self=${SELF}`)
+  skills = await loadSkillCatalog()
   serveStdio(createServer, { onerror: (err) => log(`mcp: ${String(err?.stack ?? err)}`) })
   // Claude Code gives the servers it starts its inbox: the board puts text for this card there instead of typing it
   const inbox = process.env.CLAUDE_CODE_MESSAGING_SOCKET

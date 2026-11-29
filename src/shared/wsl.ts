@@ -97,5 +97,5 @@ export function wslEnvNames(names: string[], existing: string | undefined): stri
 }
 
 /** Variables the board's MCP server and hooks set for themselves inside the card; they must cross back to Windows. */
-export const WSL_HELPER_ENV = ['OUROBOROS_URL', 'OUROBOROS_TOKEN', 'OUROBOROS_SELF_ID', 'OUROBOROS_TOOLS', 'OUROBOROS_NODE_ID', 'ELECTRON_RUN_AS_NODE']
+export const WSL_HELPER_ENV = ['OUROBOROS_URL', 'OUROBOROS_TOKEN', 'OUROBOROS_SELF_ID', 'OUROBOROS_TOOLS', 'OUROBOROS_SKILLS_DIR', 'OUROBOROS_NODE_ID', 'ELECTRON_RUN_AS_NODE']
 

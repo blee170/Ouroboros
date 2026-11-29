@@ -3243,6 +3243,7 @@ export function registerIpc(ctx: MainContext): void {
         execPath: process.execPath,
         nodeBin: findNodeBinary(),
         mcpScriptPath: ctx.mcpScriptPath,
+        skillsDir: resolveSkillsDir(),
         hookScriptPath: resolveHookScriptPath(),
         title: opts.title,
         settingsExtra: cardSettingsExtra(s.autonomy.settingsFragment(gateCommandFor(hookServer.baseUrl, opts.nodeId, Boolean(wsl))), phoneDenyRules(phone), [phoneFilesReadRule(join(phoneUploadsDir(), opts.nodeId))]),
@@ -4031,4 +4032,9 @@ export function resolveCompatScriptPath(): string {
 export function resolveMcpScriptPath(): string {
   // out/main/mcp-server.js next to this file; when packaged in asar it is unpacked.
   return join(__dirname, 'mcp-server.js').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
+}
+
+/** The Conductor's skills the board server serves: resources/skills in the repo, copied to <resources>/skills in the packaged app (electron-builder extraResources). */
+export function resolveSkillsDir(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'skills') : join(__dirname, '../../resources/skills')
 }

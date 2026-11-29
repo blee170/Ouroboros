@@ -1,15 +1,44 @@
 import { describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { CONDUCTOR_SYSTEM_PROMPT } from '../src/main/claude-launcher'
 
 /** The test runner's env without a Claude Code inbox: run inside a Claude session, the server would register that session's inbox. */
 const childEnv = (): Record<string, string> => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CLAUDE_CODE_MESSAGING_'))) as Record<string, string>
 
 const script = resolve(__dirname, '../out/main/mcp-server.js')
+const skillsDir = resolve(__dirname, '../resources/skills')
+
+/** What each skill says: the Conductor prompt's own text, copied verbatim (editing one fails here until both agree). */
+function conductorText(): Record<string, string> {
+  const lines = CONDUCTOR_SYSTEM_PROMPT.split('\n')
+  const line = (start: string): string => {
+    const found = lines.filter((l) => l.startsWith(start))
+    expect(found, start).toHaveLength(1)
+    return found[0]
+  }
+  const from = CONDUCTOR_SYSTEM_PROMPT.indexOf('\n## Full pipeline, for large or risky work') + 1
+  const to = CONDUCTOR_SYSTEM_PROMPT.indexOf('\n\n## Rules\n')
+  expect(from).toBeGreaterThan(0)
+  expect(to).toBeGreaterThan(from)
+  return {
+    pipeline: CONDUCTOR_SYSTEM_PROMPT.slice(from, to),
+    'owner-action': [line('- task_create / task_claim / task_update / task_list'), line("- When a worker needs the owner's OK")].join('\n'),
+    checkpoints: [line('- create_checkpoint / list_checkpoints / restore_checkpoint / delete_checkpoint'), line('- Human gates:')].join('\n')
+  }
+}
+
+/** A SKILL.md's text after its frontmatter, line endings as written in this repo. */
+function skillBody(text: string): string {
+  const lf = text.replace(/\r\n/g, '\n')
+  expect(lf.startsWith('---\n')).toBe(true)
+  return lf.slice(lf.indexOf('\n---\n', 3) + 5).trim()
+}
 
 type Rpc = { id?: number; result?: Record<string, any>; error?: { code: number; message: string } } // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -89,10 +118,13 @@ describe('bundled mcp server', () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [script],
-      env: { ...childEnv(), OUROBOROS_URL: `http://127.0.0.1:${port}`, OUROBOROS_TOKEN: 'tok', OUROBOROS_SELF_ID: 'me' } as Record<string, string>
+      env: { ...childEnv(), OUROBOROS_URL: `http://127.0.0.1:${port}`, OUROBOROS_TOKEN: 'tok', OUROBOROS_SELF_ID: 'me', OUROBOROS_SKILLS_DIR: skillsDir } as Record<string, string>
     })
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(transport)
+    // a 2025-era client (Codex, Gemini, Grok) gets the capabilities it always had: no skills
+    expect(client.getServerCapabilities()?.extensions).toBeUndefined()
+    expect(client.getServerCapabilities()?.resources).toBeUndefined()
     const tools = await client.listTools()
     expect(tools.tools.map((t) => t.name).sort()).toEqual(['ack', 'ask_owner', 'browser_bookmarks', 'browser_click', 'browser_links', 'browser_list', 'browser_navigate', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_type', 'check_inbox', 'connect_agents', 'create_agent', 'create_checkpoint', 'delete_checkpoint', 'fire_handoff', 'get_changes', 'handoff_to_grok_bot', 'list_agents', 'list_checkpoints', 'list_grok_bots', 'list_handoffs', 'list_roles', 'owner_words', 'post_discord', 'read_output', 'relay_owner_words', 'remove_agent', 'remove_handoff', 'restore_checkpoint', 'send_message', 'send_prompt', 'set_board_tools', 'set_note', 'task_claim', 'task_create', 'task_import_tickets', 'task_list', 'task_update', 'tidy_board', 'wait_for_agents'])
     // the title limit is in the schema the model reads, so it is not found out by a refused call
@@ -299,6 +331,58 @@ describe('bundled mcp server', () => {
     } finally {
       c.close()
       server.close()
+    }
+  }, 20000)
+
+  const skillsEnv = (dir: string): Record<string, string> => ({ ...childEnv(), OUROBOROS_URL: 'http://127.0.0.1:9', OUROBOROS_TOKEN: 'tok', OUROBOROS_SELF_ID: 'me', OUROBOROS_SKILLS_DIR: dir })
+  const TASKS = 'io.modelcontextprotocol/tasks'
+  const SKILLS = 'io.modelcontextprotocol/skills'
+  type Listed = { uri: string; frontmatter: { name: string; description: string } }
+
+  it.skipIf(!existsSync(script))("serves the Conductor's skills over the Skills extension on a board-tools server, never on a mail-only one", async () => {
+    const board = modernClient(skillsEnv(skillsDir))
+    const mail = modernClient({ ...skillsEnv(skillsDir), OUROBOROS_TOOLS: 'mail' })
+    try {
+      expect(Object.keys((await board.request('server/discover')).result?.capabilities?.extensions ?? {}).sort()).toEqual([SKILLS, TASKS])
+      const listed = (await board.request('skills/list')).result?.skills as Listed[]
+      expect(listed.map((s) => s.frontmatter.name).sort()).toEqual(['checkpoints', 'owner-action', 'pipeline'])
+      for (const [name, body] of Object.entries(conductorText())) {
+        const uri = `skill://${name}/SKILL.md`
+        const entry = listed.find((s) => s.frontmatter.name === name)!
+        expect(entry.uri).toBe(uri)
+        expect(entry.frontmatter.description).toMatch(/\w.{30,}/)
+        expect((await board.request('skills/get', { uri })).result?.skill).toMatchObject({ uri, frontmatter: entry.frontmatter })
+        const read = (await board.request('resources/read', { uri })).result?.contents as Array<{ uri: string; text: string }>
+        expect(read[0].uri).toBe(uri)
+        expect(skillBody(read[0].text)).toBe(body)
+      }
+      // a card without board tools: no skills extension, no skills methods
+      expect((await mail.request('server/discover')).result?.capabilities?.extensions).toEqual({ [TASKS]: {} })
+      expect((await mail.request('skills/list')).error).toBeDefined()
+    } finally {
+      board.close()
+      mail.close()
+    }
+  }, 20000)
+
+  it.skipIf(!existsSync(script))('still serves its tools when the skills folder is missing, and skips a malformed skill', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ouro-skills-'))
+    mkdirSync(join(tmp, 'good'))
+    writeFileSync(join(tmp, 'good', 'SKILL.md'), '---\nname: good\ndescription: A skill that is well formed.\n---\nBody.\n')
+    mkdirSync(join(tmp, 'bad'))
+    writeFileSync(join(tmp, 'bad', 'SKILL.md'), 'no frontmatter here\n')
+    const missing = modernClient(skillsEnv(join(tmp, 'not-there')))
+    const mixed = modernClient(skillsEnv(tmp))
+    try {
+      expect((await missing.request('server/discover')).result?.capabilities?.extensions).toEqual({ [TASKS]: {} })
+      expect(((await missing.request('tools/list')).result?.tools as Array<{ name: string }>).map((t) => t.name)).toContain('create_agent')
+      expect(Object.keys((await mixed.request('server/discover')).result?.capabilities?.extensions ?? {}).sort()).toEqual([SKILLS, TASKS])
+      expect(((await mixed.request('skills/list')).result?.skills as Listed[]).map((s) => s.frontmatter.name)).toEqual(['good'])
+      expect(((await mixed.request('tools/list')).result?.tools as Array<{ name: string }>).map((t) => t.name)).toContain('create_agent')
+    } finally {
+      missing.close()
+      mixed.close()
+      rmSync(tmp, { recursive: true, force: true })
     }
   }, 20000)
 })

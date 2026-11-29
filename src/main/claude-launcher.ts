@@ -98,7 +98,7 @@ export function mergeSettings(base: Record<string, unknown>, extra: Record<strin
   return out
 }
 
-export function buildMcpConfig(opts: { execPath: string; nodeBin?: string; scriptPath: string; baseUrl: string; nodeId: string; mailOnly?: boolean }): Record<string, unknown> {
+export function buildMcpConfig(opts: { execPath: string; nodeBin?: string; scriptPath: string; baseUrl: string; nodeId: string; mailOnly?: boolean; skillsDir?: string }): Record<string, unknown> {
   const env: Record<string, string> = {
     OUROBOROS_URL: opts.baseUrl,
     // Claude Code expands ${VAR} from the card's environment when it starts the server: the token stays out of the file
@@ -107,6 +107,8 @@ export function buildMcpConfig(opts: { execPath: string; nodeBin?: string; scrip
   }
   // a card without board tools gets the mail tools only (send_message, check_inbox, ack)
   if (opts.mailOnly) env.OUROBOROS_TOOLS = 'mail'
+  // with board tools, the server also serves the Conductor's skills from this folder (MCP Skills extension)
+  else if (opts.skillsDir) env.OUROBOROS_SKILLS_DIR = opts.skillsDir
   // Prefer a system node; fall back to running the app binary as node.
   const command = opts.nodeBin ?? opts.execPath
   if (!opts.nodeBin) env.ELECTRON_RUN_AS_NODE = '1'
@@ -268,6 +270,8 @@ export function prepareLaunch(params: {
   execPath: string
   nodeBin?: string
   mcpScriptPath: string
+  /** resources/skills: the Conductor's skills the board server serves to Claude cards with board tools */
+  skillsDir?: string
   /** out/main/agent-hook.js — Codex notify / Gemini and Grok hooks bridge (codex/gemini/grok engines) */
   hookScriptPath?: string
   claudeBin?: string
@@ -305,7 +309,8 @@ export function prepareLaunch(params: {
       scriptPath: params.mcpScriptPath,
       baseUrl: params.baseUrl,
       nodeId: params.nodeId,
-      mailOnly: !boardTools
+      mailOnly: !boardTools,
+      skillsDir: params.skillsDir
     }).mcpServers as Record<string, unknown>)
   )
   if (boardTools) claude.appendSystemPrompt = [CONDUCTOR_SYSTEM_PROMPT, claude.appendSystemPrompt].filter(Boolean).join(' ')

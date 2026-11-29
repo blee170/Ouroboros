@@ -23,6 +23,11 @@ export interface OuroHook {
   notification_type?: string
   message?: string
   cwd?: string
+  /** Grok: the subagent an event fired in (absent in the main session) */
+  subagent_type?: string
+  /** Grok: the turn a prompt starts (UserPromptSubmit) and the turn a cancel ends (StopCancelled) */
+  prompt_id?: string
+  cancelled_prompt_id?: string
 }
 
 /** Codex legacy `notify` payload → Ouroboros hook event (only turn completion exists there). */
@@ -75,15 +80,31 @@ export function mapGrokHook(input: Record<string, unknown>, envEvent?: string): 
   // Grok 1.0.70 sends hookEventName in snake_case ("user_prompt_submit") and the Claude-style hook_event_name as
   // "UserPromptSubmit": either is read, snake_case turned into the Claude name
   const raw = pick(input, 'hook_event_name', 'hookEventName') ?? envEvent ?? ''
-  const name = raw.includes('_') ? raw.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join('') : raw
+  // (a one-word name in lower case, "stop" or "notification", is snake_case too)
+  const name = /^[a-z_]+$/.test(raw) ? raw.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join('') : raw
   const base = { session_id: pick(input, 'sessionId', 'session_id'), cwd: pick(input, 'cwd', 'workspaceRoot') }
+  const subagent = pick(input, 'subagentType', 'subagent_type')
+  // Grok runs the card's hooks inside its subagents too, under their own session: a subagent's start, prompt, tools, stop
+  // and end would pass as the card's (an ended subagent marked the card ended mid-turn). Only its permission prompt,
+  // which the owner answers under the parent, reaches the card
+  if (subagent && name !== 'Notification') return null
+  const promptId = pick(input, 'promptId', 'prompt_id')
   switch (name) {
-    case 'SessionStart':
     case 'UserPromptSubmit':
+      // the turn is named, so a cancel reported after the next prompt can be told from the turn that runs then
+      return { ...base, hook_event_name: name, ...(promptId ? { prompt_id: promptId } : {}) }
+    case 'SessionStart':
     case 'SessionEnd':
       return { ...base, hook_event_name: name }
     case 'PreToolUse':
-      return { ...base, hook_event_name: 'PreToolUse', tool_name: pick(input, 'toolName', 'tool_name') }
+    case 'PostToolUse':
+    case 'PostToolUseFailure':
+      // a finished call also ends the permission wait its prompt began (asked, then answered or always-approved)
+      return { ...base, hook_event_name: name, tool_name: pick(input, 'toolName', 'tool_name') }
+    case 'StopCancelled':
+      // a turn that ended without completing (a declined prompt, an interrupt): idle, as Claude Code's idle prompt says.
+      // Grok may report it after the next turn's prompt: the turn it ends goes along (routeHook drops a stale one)
+      return { ...base, hook_event_name: 'Notification', notification_type: 'idle_prompt', ...(promptId ? { cancelled_prompt_id: promptId } : {}) }
     case 'Stop':
       // the reply's field is not documented; `message` is left out (a stop reason could sit there and pass as the reply)
       return { ...base, hook_event_name: 'Stop', last_assistant_message: pick(input, 'lastAssistantMessage', 'last_assistant_message', 'response') ?? '' }
@@ -93,7 +114,9 @@ export function mapGrokHook(input: Record<string, unknown>, envEvent?: string): 
     case 'Notification': {
       const t = pick(input, 'notificationType', 'notification_type') ?? ''
       const message = pick(input, 'message', 'title')
-      return { ...base, hook_event_name: 'Notification', notification_type: /permission|approv/i.test(`${t} ${message ?? ''}`) ? 'permission_prompt' : t, message }
+      // the type decides; the display text (which Grok says can change between releases) only when no type is named
+      const type = t ? (/permission|approv/i.test(t) ? 'permission_prompt' : t) : /permission|approv/i.test(message ?? '') ? 'permission_prompt' : ''
+      return { ...base, hook_event_name: 'Notification', notification_type: type, message, ...(subagent ? { subagent_type: subagent } : {}) }
     }
     default:
       return null

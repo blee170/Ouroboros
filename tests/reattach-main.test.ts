@@ -630,6 +630,17 @@ describe('a card whose CLI exited and left its shell open', () => {
     expect(board.nodes.get('cx1')?.data.statusDetail).toBe('failed: codex is no longer running in this card (only its shell is). Restart the card.')
   })
 
+  it("a Grok turn's cancel reported after the next prompt does not make the turn that runs now idle", () => {
+    boardWith([card('gk1', 'claude', { engine: 'grok', status: 'idle', statusDetail: 'idle' })], ['gk1'])
+    routeHook(ctx as never, 'gk1', { hook_event_name: 'UserPromptSubmit', prompt_id: 'p1' })
+    routeHook(ctx as never, 'gk1', { hook_event_name: 'UserPromptSubmit', prompt_id: 'p2' })
+    routeHook(ctx as never, 'gk1', { hook_event_name: 'Notification', notification_type: 'idle_prompt', cancelled_prompt_id: 'p1' })
+    expect(board.nodes.get('gk1')?.data.status).toBe('working')
+    // the cancel of the turn that runs is taken
+    routeHook(ctx as never, 'gk1', { hook_event_name: 'Notification', notification_type: 'idle_prompt', cancelled_prompt_id: 'p2' })
+    expect(board.nodes.get('gk1')?.data.status).toBe('idle')
+  })
+
   it('a SessionEnd after the prompt and mouse reports does not take the refusal back: the CLI was ending', async () => {
     replay('se1', [[0, 34], [2498, 35], [2511, 36]])
     routeHook(ctx as never, 'se1', { hook_event_name: 'SessionEnd' })

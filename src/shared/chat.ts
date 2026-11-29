@@ -277,6 +277,20 @@ export function composerBlock(status: AgentStatus | undefined, ptyAlive: boolean
   return undefined
 }
 
+/** Main's answer to "may text be typed into this card?" (pty.accepts): no when its CLI is not running. */
+export type AcceptsAnswer = { ok: true } | { ok: false; error: string }
+
+/**
+ * Pure: the left composer after main answered for each card. No card took the text: the box keeps it (and its files)
+ * and says why per card. Some did: the box clears as after any send, and names the cards that did not get it.
+ */
+export function composerNotice(answers: ReadonlyArray<{ title: string; answer: AcceptsAnswer }>): { keep: boolean; notice: string[] } {
+  const refused = answers.flatMap((a) => (a.answer.ok ? [] : [{ title: a.title, error: a.answer.error }]))
+  if (!refused.length) return { keep: false, notice: [] }
+  const keep = refused.length === answers.length
+  return { keep, notice: refused.map((r) => (keep ? `Not sent. ${r.title}: ${r.error}` : `Not sent to ${r.title}: ${r.error}`)) }
+}
+
 export type ReplyPart = { type: 'md'; text: string } | { type: 'mermaid'; code: string } | { type: 'svg'; code: string }
 
 const lexer = new Marked({ gfm: true, breaks: true })

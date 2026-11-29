@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // registerIpc's handlers are closures: the electron mock keeps each one by channel, and the tests call them as the page would
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
@@ -484,6 +484,8 @@ describe('a card whose CLI exited and left its shell open', () => {
     "\u001b[?25l\u001b[m\u001b[20;1H\u001b[?25h",
     "PS C:\\Users\\piz91\\Ouroboros\\.claude\\worktrees\\serene-mirzakhani-3e232b> ",
   ]
+  /** a launch whose CLI is not installed: PowerShell 5.1's error and its prompt in one chunk (built from the message's shape that status.test.ts reads) */
+  const MISSING_AT_LAUNCH = "PS C:\\work> claude\r\nclaude : The term 'claude' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.\r\nAt line:1 char:1\r\n+ claude\r\n+ ~~~~~~\r\n    + CategoryInfo          : ObjectNotFound: (claude:String) [], CommandNotFoundException\r\n    + FullyQualifiedErrorId : CommandNotFoundException\r\n \r\nPS C:\\work> "
   const FAILED = 'failed: Claude Code is no longer running in this card (only its shell is). Restart the card.'
   /** what the composer, voice and the Changes panel write (a bracketed paste; Enter follows 150 ms later) */
   const PASTE = '\u001b[200~fix the build\u001b[201~'
@@ -673,6 +675,90 @@ describe('a card whose CLI exited and left its shell open', () => {
     expect(typed()).toContain('dir')
   })
 
+  describe('three quiet seconds on its shell, with no prompt for it (the card says so by itself)', () => {
+    const changes: Array<{ nodeId: string; status: string }> = []
+    const onStatus = (p: { nodeId: string; status: string }): void => void changes.push(p)
+    const changesOf = (id: string): string[] => changes.filter((c) => c.nodeId === id).map((c) => c.status)
+    beforeEach(() => {
+      changes.length = 0
+      board.on('status', onStatus)
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      board.off('status', onStatus)
+      vi.useRealTimers()
+    })
+
+    it('marks the card and types nothing', () => {
+      exitedCard('qt1')
+      vi.advanceTimersByTime(3000)
+      expect(board.nodes.get('qt1')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+      expect(ptys.write).not.toHaveBeenCalled()
+    })
+
+    it('not after 2.9 s', () => {
+      exitedCard('qt2')
+      vi.advanceTimersByTime(2900)
+      expect(board.nodes.get('qt2')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+
+    it('more output after the prompt (mouse reports) ends the wait: the card is marked when something has a prompt for it, as before', () => {
+      exitedCard('qt3')
+      vi.advanceTimersByTime(2000)
+      ptys.emit('data', 'qt3', LIVE2[26])
+      vi.advanceTimersByTime(6000)
+      expect(board.nodes.get('qt3')?.data.status).toBe('idle')
+      expect(sendPrompt(ctx as never, s as never, 'qt3', 'report')).toBe(false)
+      expect(board.nodes.get('qt3')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+    })
+
+    it('a live TUI cut by a chunk boundary after a row that looks like the prompt is not marked: only a terminal that ends on the prompt is', () => {
+      misreadCard('qt8')
+      vi.advanceTimersByTime(6000)
+      expect(board.nodes.get('qt8')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+
+    it('a live TUI drawn in between (started again by hand) leaves the card as it was', () => {
+      exitedCard('qt4')
+      vi.advanceTimersByTime(2000)
+      ptys.emit('data', 'qt4', TUI_IDLE)
+      vi.advanceTimersByTime(6000)
+      expect(board.nodes.get('qt4')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+
+    it("an ended card stays ended: the owner's own /exit is not a card that needs them", () => {
+      boardWith([card('qt5', 'claude', { status: 'idle', statusDetail: 'ready' })], ['qt5'])
+      ptys.emit('data', 'qt5', TUI_IDLE)
+      for (const chunk of EXIT_NO_NEWLINE) ptys.emit('data', 'qt5', chunk)
+      vi.advanceTimersByTime(1000)
+      routeHook(ctx as never, 'qt5', { hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' })
+      vi.advanceTimersByTime(3000)
+      expect(board.nodes.get('qt5')?.data).toMatchObject({ status: 'ended', statusDetail: 'session ended' })
+    })
+
+    it('a card already marked is not marked again (one status change, one log line)', () => {
+      exitedCard('qt6')
+      expect(sendPrompt(ctx as never, s as never, 'qt6', 'report')).toBe(false)
+      vi.advanceTimersByTime(3000)
+      ptys.emit('data', 'qt6', LIVE2[26])
+      vi.advanceTimersByTime(3000)
+      expect(changesOf('qt6')).toEqual(['needs-you'])
+      expect(logged('qt6').filter((l) => l.includes('nothing typed'))).toHaveLength(1)
+    })
+
+    it('"No, exit" at the folder-trust question keeps its own message: the launch watch owns that card', async () => {
+      boardWith([card('qt7', 'claude')], [])
+      vi.useRealTimers() // the launch waits on the spawn queue's real gap
+      expect(await call(IPC.claudeLaunch, { nodeId: 'qt7', cwd: ROOT, shell: 'powershell', cols: 80, rows: 24, kind: 'claude', engine: 'claude', claude: {}, title: 'qt7' })).toEqual({ ok: true })
+      vi.useFakeTimers()
+      ptys.emit('data', 'qt7', 'PS C:\\work> claude\r\nQuick safety check: Is this a project you created or one you trust?\r\n ❯ 1. Yes, I trust this folder\r\n   2. No, exit\r\n')
+      expect(board.nodes.get('qt7')?.data.statusDetail).toMatch(/^permission: Claude Code asks whether to trust this folder/)
+      ptys.emit('data', 'qt7', '\r\nPS C:\\work> ')
+      vi.advanceTimersByTime(7000)
+      expect(board.nodes.get('qt7')?.data.statusDetail).toBe('failed: claude exited at launch (the folder was not trusted). Restart the card and trust it ("Yes, I trust this folder").')
+    })
+  })
+
   describe('text the app writes into its terminal (the composer, voice, the Changes panel, the chat view)', () => {
     it('is not written, the card asks for a Restart, and the Enter after the paste is dropped too', () => {
       exitedCard('pw1')
@@ -696,6 +782,29 @@ describe('a card whose CLI exited and left its shell open', () => {
       exitedCard('pw4')
       call(IPC.ptyType, 'pw4', 'claude\r')
       expect(ptys.write.mock.calls).toEqual([['pw4', 'claude\r']])
+    })
+
+    it('is not written to a card whose CLI was missing at launch (the error and the prompt came while it was starting); the owner keys still are', () => {
+      boardWith([card('lf1', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['lf1'])
+      ptys.emit('data', 'lf1', MISSING_AT_LAUNCH)
+      expect(board.nodes.get('lf1')?.data.statusDetail).toMatch(/^failed: claude is not installed or not on PATH/)
+      ptys.emit('data', 'lf1', '\u001b[?25h') // the shell's next chunk
+      call(IPC.ptyWrite, 'lf1', PASTE)
+      call(IPC.ptyWrite, 'lf1', '\r')
+      expect(ptys.write).not.toHaveBeenCalled()
+      call(IPC.ptyType, 'lf1', 'claude\r')
+      expect(ptys.write.mock.calls).toEqual([['lf1', 'claude\r']])
+    })
+
+    it('is written again once a CLI that was missing at launch drew itself (installed, then started by hand)', () => {
+      boardWith([card('lf2', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['lf2'])
+      ptys.emit('data', 'lf2', MISSING_AT_LAUNCH)
+      call(IPC.ptyWrite, 'lf2', PASTE)
+      expect(ptys.write).not.toHaveBeenCalled()
+      ptys.emit('data', 'lf2', TUI_IDLE)
+      expect(call(IPC.ptyAccepts, 'lf2')).toEqual({ ok: true })
+      call(IPC.ptyWrite, 'lf2', PASTE)
+      expect(ptys.write.mock.calls).toEqual([['lf2', PASTE]])
     })
 
     it('a newly registered inbox does not let it into the shell the terminal shows; the TUI drawn again does', () => {
@@ -726,5 +835,68 @@ describe('a card whose CLI exited and left its shell open', () => {
       call(IPC.ptyWrite, 'wr2', PASTE)
       expect(ptys.write.mock.calls).toEqual([['wr2', PASTE]])
     })
+  })
+
+  describe('pty.accepts (the left composer asks before it types anything)', () => {
+    const GONE = 'Claude Code is no longer running in this card (only its shell is). Restart the card.'
+
+    it('refuses a card whose terminal shows its shell, marking it once, and types nothing', () => {
+      exitedCard('ac1')
+      expect(call(IPC.ptyAccepts, 'ac1')).toEqual({ ok: false, error: GONE })
+      expect(board.nodes.get('ac1')?.data).toMatchObject({ status: 'needs-you', statusDetail: FAILED })
+      expect(call(IPC.ptyAccepts, 'ac1')).toEqual({ ok: false, error: GONE })
+      expect(logged('ac1').filter((l) => l.includes('nothing typed'))).toHaveLength(1)
+      expect(ptys.write).not.toHaveBeenCalled()
+    })
+
+    it("refuses a card whose CLI never came up with that card's own failure", () => {
+      boardWith([card('ac2', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['ac2'])
+      ptys.emit('data', 'ac2', MISSING_AT_LAUNCH)
+      expect(call(IPC.ptyAccepts, 'ac2')).toEqual({ ok: false, error: 'claude is not installed or not on PATH. Install it (Settings → Engines), then Restart the card.' })
+    })
+
+    it('says the CLI is not running when a marked card no longer shows its failure', () => {
+      exitedCard('ac3')
+      call(IPC.ptyAccepts, 'ac3')
+      board.setStatus('ac3', { status: 'idle', statusDetail: 'idle' }) // a change that does not clear the mark
+      expect(call(IPC.ptyAccepts, 'ac3')).toEqual({ ok: false, error: 'Its CLI is not running. Restart the card.' })
+    })
+
+    it('takes a card with its TUI up and a terminal card, and marks neither', () => {
+      boardWith([card('ac4', 'claude', { status: 'idle', statusDetail: 'ready' }), card('ac5', 'terminal')], ['ac4', 'ac5'])
+      ptys.emit('data', 'ac4', TUI_IDLE)
+      ptys.emit('data', 'ac5', CLI_KILLED)
+      expect(call(IPC.ptyAccepts, 'ac4')).toEqual({ ok: true })
+      expect(call(IPC.ptyAccepts, 'ac5')).toEqual({ ok: true })
+      expect(board.nodes.get('ac4')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+    })
+
+    it('takes a marked card again once its CLI drew itself (started again by hand): it refuses only what pty.write refuses', () => {
+      exitedCard('ac6')
+      expect(call(IPC.ptyAccepts, 'ac6')).toEqual({ ok: false, error: GONE })
+      ptys.emit('data', 'ac6', TUI_IDLE)
+      expect(call(IPC.ptyAccepts, 'ac6')).toEqual({ ok: true })
+      call(IPC.ptyWrite, 'ac6', PASTE)
+      expect(ptys.write).toHaveBeenCalledWith('ac6', PASTE)
+    })
+  })
+})
+
+describe("a starting card's ready words", () => {
+  /** a recorded first frame (Claude Code 2.1.332; the same chunk is in shell-back.test.ts) drawn with cursor-forward moves where the spaces are */
+  const FRAME_BY_MOVES = "\u001b[38;2;215;119;87m ▐\u001b[48;2;0;0;0m▛███▛█\u001b[m\u001b[1m\u001b[3CClaude\u001b[1CCode\u001b[38;2;153;153;153m\u001b[22m\u001b[1Cv2.1.332\u001b[38;2;215;119;87m\r\n▝▜\u001b[48;2;0;0;0m█████\u001b[49m█▀\u001b[38;2;153;153;153m\u001b[2CHaiku\u001b[1C5.5\u001b[1C·\u001b[1CClaude\u001b[1CUltra\u001b[38;2;215;119;87m\r\n ▝▝\u001b[3C▝▝\u001b[38;2;153;153;153m\u001b[3C~\\Ouroboros\\.claude\\worktrees\\serene-mirzakhani-3e232b\u001b[38;2;136;136;136m\u001b[9;1H────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[m\r\n❯ \u001b[2mTry\u001b[1C\"how\u001b[1Cdoes\u001b[1C<filepath>\u001b[1Cwork?\"\u001b[38;2;136;136;136m\u001b[22m\r\n────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[38;2;255;193;7m\u001b[12;3H⏵⏵\u001b[1Cauto\u001b[1Cmode\u001b[1Con \u001b[38;2;153;153;153m(shift+tab\u001b[1Cto\u001b[1Ccycle)\u001b[1C·\u001b[1C←\u001b[1Cfor\u001b[1Cagents\u001b[27C◐\u001b[1Cmedium\u001b[1C·\u001b[1C/effort\u001b[10;3H\u001b[?25h"
+
+  it('are read when the TUI draws the blanks between them as cursor moves: the card is ready', () => {
+    boardWith([card('rd1', 'claude', { status: 'starting', statusDetail: 'launching claude' })], ['rd1'])
+    ptys.emit('data', 'rd1', FRAME_BY_MOVES)
+    expect(board.nodes.get('rd1')?.data).toMatchObject({ status: 'idle', statusDetail: 'ready' })
+  })
+
+  it('do not hide the folder-trust question drawn in the same chunk: the card asks, it is not ready', async () => {
+    boardWith([card('rd2', 'claude')], [])
+    expect(await call(IPC.claudeLaunch, { nodeId: 'rd2', cwd: ROOT, shell: 'powershell', cols: 80, rows: 24, kind: 'claude', engine: 'claude', claude: {}, title: 'rd2' })).toEqual({ ok: true })
+    const banner = FRAME_BY_MOVES.slice(0, FRAME_BY_MOVES.indexOf('\r\n'))
+    ptys.emit('data', 'rd2', `PS C:\\work> claude\r\n${banner}\r\nQuick safety check: Is this a project you created or one you trust?\r\n ❯ 1. Yes, I trust this folder\r\n   2. No, exit\r\n`)
+    expect(board.nodes.get('rd2')?.data.statusDetail).toMatch(/^permission: Claude Code asks whether to trust this folder/)
   })
 })

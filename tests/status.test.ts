@@ -77,6 +77,15 @@ describe('detectClaudeReady', () => {
     expect(detectClaudeReady('>  \u001b[2m? for shortcuts\u001b[0m')).toBe(true)
     expect(detectClaudeReady('PS C:\\Users\\me> ')).toBe(false)
   })
+
+  it('reads a cursor move forward as the blanks it skips: a TUI draws the spaces between words that way', () => {
+    // a recorded first frame (node-pty, powershell.exe, Claude Code 2.1.332; the same chunk is in shell-back.test.ts) with
+    // no space between the words of "Claude Code v2.1.332", "auto mode on" or "Try ..."
+    const frame = "\u001b[38;2;215;119;87m ▐\u001b[48;2;0;0;0m▛███▛█\u001b[m\u001b[1m\u001b[3CClaude\u001b[1CCode\u001b[38;2;153;153;153m\u001b[22m\u001b[1Cv2.1.332\u001b[38;2;215;119;87m\r\n▝▜\u001b[48;2;0;0;0m█████\u001b[49m█▀\u001b[38;2;153;153;153m\u001b[2CHaiku\u001b[1C5.5\u001b[1C·\u001b[1CClaude\u001b[1CUltra\u001b[38;2;215;119;87m\r\n ▝▝\u001b[3C▝▝\u001b[38;2;153;153;153m\u001b[3C~\\Ouroboros\\.claude\\worktrees\\serene-mirzakhani-3e232b\u001b[38;2;136;136;136m\u001b[9;1H────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[m\r\n❯ \u001b[2mTry\u001b[1C\"how\u001b[1Cdoes\u001b[1C<filepath>\u001b[1Cwork?\"\u001b[38;2;136;136;136m\u001b[22m\r\n────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[38;2;255;193;7m\u001b[12;3H⏵⏵\u001b[1Cauto\u001b[1Cmode\u001b[1Con \u001b[38;2;153;153;153m(shift+tab\u001b[1Cto\u001b[1Ccycle)\u001b[1C·\u001b[1C←\u001b[1Cfor\u001b[1Cagents\u001b[27C◐\u001b[1Cmedium\u001b[1C·\u001b[1C/effort\u001b[10;3H\u001b[?25h"
+    expect(detectClaudeReady(frame)).toBe(true)
+    expect(detectClaudeReady('\u001b[1mClaude\u001b[1CCode\u001b[1Cv2.1.332')).toBe(true)
+    expect(detectClaudeReady('PS C:\\Users\\me>\u001b[1C')).toBe(false)
+  })
 })
 
 describe('failures', () => {

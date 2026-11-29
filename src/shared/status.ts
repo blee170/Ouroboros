@@ -121,10 +121,15 @@ export const STATUS_COLOR: Record<AgentStatus, string> = {
 
 // eslint-disable-next-line no-control-regex
 const stripAnsi = (s: string): string => s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+/** a cursor move forward (ESC[<n>C): a TUI draws the blanks between words that way */
+// eslint-disable-next-line no-control-regex
+const FORWARD = /\u001b\[(\d*)C/g
+const FORWARD_CAP = 200
 
 /** True when a chunk of terminal output shows the Claude Code TUI is up (fallback when SessionStart hooks do not arrive). */
 export function detectClaudeReady(chunk: string): boolean {
-  return /Claude Code v\d|\? for shortcuts|Try "|auto mode on|accept edits on|plan mode on|OpenAI Codex|Tips for getting started|Type your message/i.test(stripAnsi(chunk))
+  const text = stripAnsi(chunk.replace(FORWARD, (_, n: string) => ' '.repeat(Math.min(Number(n) || 1, FORWARD_CAP))))
+  return /Claude Code v\d|\? for shortcuts|Try "|auto mode on|accept edits on|plan mode on|OpenAI Codex|Tips for getting started|Type your message/i.test(text)
 }
 
 /** A "failed:" detail (StopFailure, a launch whose CLI is missing) without the marker, or undefined. */

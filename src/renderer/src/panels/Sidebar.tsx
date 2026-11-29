@@ -3,6 +3,7 @@ import { useReactFlow } from '@xyflow/react'
 import { useBoard, type BoardNode } from '@/store/board'
 import type { SkillEntry } from '@shared/protocol'
 import { STATUS_LABEL } from '@shared/status'
+import { composerNotice } from '@shared/chat'
 import { shownDetail } from '@shared/doing'
 import { silentMinutes } from '@shared/attention'
 import { typePrompt } from '@/lib/typePrompt'
@@ -166,6 +167,8 @@ export function Sidebar() {
   const [files, setFiles] = useState<string[]>([])
   const [sending, setSending] = useState(false)
   const [countdown, setCountdown] = useState<{ until: number; text: string } | null>(null)
+  /** what the last send could not deliver, one line per card (main refused it: its CLI is not running) */
+  const [notice, setNotice] = useState<string[]>([])
   const quote = (p: string): string => (/[\s"']/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p)
   const isImage = (p: string): boolean => /\.(png|jpe?g|gif|webp|bmp)$/i.test(p)
   const onComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -185,7 +188,11 @@ export function Sidebar() {
     if ((!body.trim() && !files.length) || !targets.length || sending) return
     setSending(true)
     try {
-      for (const n of targets) {
+      // main is asked before anything is pasted: a card whose CLI has exited would run the text in its shell. An asleep
+      // card is not asked (main wakes it and sends once it is up)
+      const asked = await Promise.all(targets.map(async (n) => ({ n, title: n.data.title, answer: n.data.asleep === true ? { ok: true as const } : await window.ouroboros.pty.accepts(n.id) })))
+      for (const { n, answer } of asked) {
+        if (!answer.ok) continue
         const claude = (n.data.kind === 'claude' || n.data.kind === 'conductor') && (n.data.engine ?? 'claude') === 'claude'
         // an asleep card has no terminal to type into: main wakes it and sends the prompt once it is up (files as paths)
         const asleep = n.data.asleep === true
@@ -199,8 +206,12 @@ export function Sidebar() {
         if (prompt && asleep) void window.ouroboros.board.wake(n.id, prompt)
         else if (prompt) typePrompt(n.id, prompt)
       }
-      setText('')
-      setFiles([])
+      const { keep, notice: refused } = composerNotice(asked)
+      setNotice(refused)
+      if (!keep) {
+        setText('')
+        setFiles([])
+      }
     } finally {
       setSending(false)
     }
@@ -213,6 +224,7 @@ export function Sidebar() {
   const voice = useVoice((said, fromWake) => {
     const next = text.trim() ? `${text.trim()} ${said}` : said
     setText(next)
+    setNotice([]) // the box changed, as when the owner types: the line is the voice's again
     // a wake phrase heard while nobody is looking at the window (a video, a speaker in the room) never sends by itself
     const watched = document.hasFocus() && !document.hidden
     if (autoSend && targets.length && (!fromWake || watched)) setCountdown({ until: Date.now() + VOICE_LIMITS.autoSendMs, text: next })
@@ -355,6 +367,7 @@ export function Sidebar() {
           onChange={(e) => {
             setText(e.target.value)
             setCountdown(null) // the owner is editing what they said: they send it
+            setNotice([])
             setPick(0)
             setPickerClosed(false)
             if (e.target.value.startsWith('/')) loadSkills()
@@ -382,7 +395,7 @@ export function Sidebar() {
             ))}
           </ul>
         )}
-        {(voice.message || countdown) && (
+        {(voice.message || countdown || notice.length > 0) && (
           <div className="sb-voice-line" role="status">
             {countdown ? (
               <>
@@ -391,6 +404,8 @@ export function Sidebar() {
                   cancel (Esc)
                 </button>
               </>
+            ) : notice.length > 0 ? (
+              notice.map((line, i) => <div key={i}>{line}</div>)
             ) : (
               voice.message
             )}

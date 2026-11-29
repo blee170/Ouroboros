@@ -10,7 +10,7 @@ import type { Mail } from './mail'
 import type { Approval } from './gate'
 import type { Decision } from './decisions'
 import type { Routine, RoutineInput } from './routines'
-import type { ChatRead } from './chat'
+import type { AcceptsAnswer, ChatRead } from './chat'
 import type { GrokBotView, GrokHandoff } from './grokbot'
 import type { ActivitySummary, EditTurn, SubagentRun, TouchedFile } from './activity'
 import type { CompatView } from './cli-watch'
@@ -52,6 +52,7 @@ export const IPC = {
   ptyKill: 'pty:kill',
   ptyAttach: 'pty:attach',
   ptyPasteImage: 'pty:pasteImage',
+  ptyAccepts: 'pty:accepts',
   claudeLaunch: 'claude:launch',
   boardSync: 'board:sync',
   boardSelected: 'board:selected',
@@ -443,6 +444,8 @@ export interface OuroborosApi {
      * clipboard and the card gets Claude Code's own paste key (Alt+V). Resolves once the chip shows.
      */
     pasteImage(nodeId: string, path: string): Promise<{ ok: boolean; error?: string }>
+    /** May the app type text into this card? No when its CLI is not running (only its shell is), with why. */
+    accepts(nodeId: string): Promise<AcceptsAnswer>
     /** one card's terminal output (batched per card by main) */
     onData(nodeId: string, cb: (data: string) => void): () => void
     onExit(cb: (nodeId: string, code: number) => void): () => void

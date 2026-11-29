@@ -4035,6 +4035,9 @@ export function resolveMcpScriptPath(): string {
 }
 
 /** The Conductor's skills the board server serves: resources/skills in the repo, copied to <resources>/skills in the packaged app (electron-builder extraResources). */
-export function resolveSkillsDir(): string {
-  return app.isPackaged ? join(process.resourcesPath, 'skills') : join(__dirname, '../../resources/skills')
+export function resolveSkillsDir(): string | undefined {
+  const dir = app.isPackaged ? join(process.resourcesPath, 'skills') : join(__dirname, '../../resources/skills')
+  // a card told the skills exist gets the Conductor prompt without their text: only when all of them are there
+  return SKILL_NAMES.every((n) => existsSync(join(dir, n, 'SKILL.md'))) ? dir : undefined
 }
+const SKILL_NAMES = ['pipeline', 'owner-action', 'checkpoints']

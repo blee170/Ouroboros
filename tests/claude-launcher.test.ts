@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CONDUCTOR_SYSTEM_PROMPT, buildClaudeCommand, buildHookSettings, buildMcpConfig, quoteArg, safeSessionName } from '../src/main/claude-launcher'
+import { CONDUCTOR_SKILLS_PROMPT, CONDUCTOR_SYSTEM_PROMPT, modelLoadsSkills, buildClaudeCommand, buildHookSettings, buildMcpConfig, quoteArg, safeSessionName } from '../src/main/claude-launcher'
 
 describe('CONDUCTOR_SYSTEM_PROMPT', () => {
   it('sizes the team to the task before it sets up cards, and keeps one change in one card', () => {
@@ -196,6 +196,47 @@ describe('skills folder at launch', () => {
       expect(env(prepareLaunch({ ...p, nodeId: 'w1', kind: 'claude', claude: { boardTools: true } })).OUROBOROS_SKILLS_DIR).toBe(skillsDir)
       expect(env(prepareLaunch({ ...p, nodeId: 'w2', kind: 'claude', claude: {} })).OUROBOROS_SKILLS_DIR).toBeUndefined()
       expect(env(prepareLaunch({ ...p, skillsDir: undefined, nodeId: 'c2', kind: 'conductor', claude: {} })).OUROBOROS_SKILLS_DIR).toBeUndefined()
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('the Conductor prompt without the parts that are skills', () => {
+  it('leaves a pointer for each skill and keeps the rest, the human gates rule included', () => {
+    const t = CONDUCTOR_SKILLS_PROMPT
+    for (const skill of ['/ouroboros:pipeline', '/ouroboros:owner-action', '/ouroboros:checkpoints']) expect(t).toContain(skill)
+    // the parts that moved are gone
+    expect(t).not.toContain('## Markers every card must end its reply with')
+    expect(t).not.toContain('Plan/Design → Design review')
+    expect(t).not.toContain('kind=approve when a card can do it once they say yes')
+    expect(t).not.toContain('first saves a "before restore" snapshot')
+    expect(t).not.toContain('relay_owner_words(id, to) passes those exact words')
+    // what stays: the gates, the team size, the procedure, the tools list
+    expect(t).toContain('- Human gates: production deploys, destructive git')
+    expect(t).toContain('## Team size — decide at intake')
+    expect(t).toContain('## Operating procedure — ALWAYS set up first, then run')
+    expect(t).toContain('mcp__ouroboros__create_agent, not create_agent')
+    // the markers and the condition example stay in the prompt exactly as the full one writes them (every team needs them)
+    const example = CONDUCTOR_SYSTEM_PROMPT.match(/"\/SCORE: \(\[89\]\|10\)[^"]*"/)?.[0]
+    expect(example).toBeDefined()
+    expect(t).toContain(example!)
+    expect(t).toContain('RESULT: <what changed, how verified> · SCORE: <n>/10')
+    expect(t).toContain('give cards you may roll back their own worktree')
+    expect(t.length).toBeLessThan(CONDUCTOR_SYSTEM_PROMPT.length - 2000)
+  })
+  it('loads skills only on models Claude Code loads them with', () => {
+    for (const m of [undefined, '', 'opus', 'sonnet', 'haiku', 'fable', 'opus[1m]', 'claude-opus-4-8', 'claude-opus-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']) expect(modelLoadsSkills(m)).toBe(true)
+    for (const m of ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-opus-4-20250514', 'claude-3-5-sonnet-20241022', 'gpt-5']) expect(modelLoadsSkills(m)).toBe(false)
+  })
+  it('goes to a Claude Conductor that gets the skills and runs such a model; the others keep the whole prompt', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ouro-skills-prompt-'))
+    try {
+      const p = { shell: 'powershell.exe', baseUrl: 'http://127.0.0.1:1', token: 't', apiToken: 'api-t', mailToken: 'mail-t', tmpDir, execPath: 'x', mcpScriptPath: 'm.js', skillsDir: 'C:\\App\\resources\\skills' }
+      const prompt = (l: { systemPromptPath?: string }): string => readFileSync(l.systemPromptPath!, 'utf8')
+      expect(prompt(prepareLaunch({ ...p, nodeId: 'c1', kind: 'conductor', claude: {} }))).toContain('/ouroboros:pipeline')
+      expect(prompt(prepareLaunch({ ...p, nodeId: 'c2', kind: 'conductor', claude: { model: 'claude-sonnet-4-6' } }))).toContain('## Markers every card must end its reply with')
+      expect(prompt(prepareLaunch({ ...p, skillsDir: undefined, nodeId: 'c3', kind: 'conductor', claude: {} }))).toContain('## Markers every card must end its reply with')
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }

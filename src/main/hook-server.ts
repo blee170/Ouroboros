@@ -15,7 +15,7 @@ const UNKNOWN_CARD = 'unknown card'
 export type HookReply = Record<string, unknown>
 
 /** Events whose reply carries mail to a Claude card; the server waits for main to build it (synchronous, no I/O). */
-const REPLY_EVENTS = new Set(['Stop', 'UserPromptSubmit', 'PostToolUse'])
+const REPLY_EVENTS = new Set(['Stop', 'UserPromptSubmit', 'PostToolUse', 'Elicitation'])
 
 export interface ApiHandlers {
   listAgents(): unknown

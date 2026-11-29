@@ -13,7 +13,12 @@ const api = {
 } as unknown as ApiHandlers
 const inboxes: Array<[string, unknown]> = []
 const server = new HookServer({
-  onHook: (id, e) => (e.hook_event_name === 'Stop' && id === 'w1' ? { decision: 'block', reason: 'mail' } : undefined),
+  onHook: (id, e) =>
+    e.hook_event_name === 'Stop' && id === 'w1'
+      ? { decision: 'block', reason: 'mail' }
+      : e.hook_event_name === 'Elicitation' && id === 'w1'
+        ? { hookSpecificOutput: { hookEventName: 'Elicitation', action: 'decline' } }
+        : undefined,
   onExternalHook: () => undefined,
   resolveApi: () => api
 })
@@ -34,6 +39,17 @@ beforeAll(async () => {
   await server.start(0)
 })
 afterAll(() => server.stop())
+
+describe('an MCP question (Elicitation hook)', () => {
+  it("is answered with main's reply, synchronously; with none the card's own dialog shows", async () => {
+    const tok = (id: string) => ({ 'x-ouroboros-token': server.hookToken(id) })
+    expect(await call('/hook/w1', { headers: tok('w1'), body: { hook_event_name: 'Elicitation', mcp_server_name: 'gh', message: 'Type the repo name' } })).toMatchObject({
+      status: 200,
+      body: { hookSpecificOutput: { hookEventName: 'Elicitation', action: 'decline' } }
+    })
+    expect(await call('/hook/w2', { headers: tok('w2'), body: { hook_event_name: 'Elicitation', mcp_server_name: 'gh', message: 'Type the repo name' } })).toEqual({ status: 200, body: {} })
+  })
+})
 
 describe('mail routes', () => {
   it('take a card mail token, API token or the master token, always as a named card', async () => {

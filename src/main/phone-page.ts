@@ -374,7 +374,7 @@ function avatar(c) {
 }
 function needs(b) {
   if (!b) return 0
-  return (b.decisions || []).length + (b.tasks || []).length + (b.approvals || []).length + b.cards.filter(function (c) { return c.permission }).length
+  return (b.decisions || []).length + (b.tasks || []).length + (b.approvals || []).length + b.cards.filter(function (c) { return c.permission || c.mcp }).length
 }
 
 /* ---------- board: list ---------- */
@@ -1005,11 +1005,22 @@ function drawInbox(v, b) {
   var ts = b.tasks || []
   var as = b.approvals || []
   var ps = b.cards.filter(function (c) { return c.permission })
-  if (!qs.length && !ts.length && !as.length && !ps.length) { v.appendChild(empty('All clear', 'Nothing waits on you right now.', true)); return }
+  var ms = b.cards.filter(function (c) { return c.mcp })
+  if (!qs.length && !ts.length && !as.length && !ps.length && !ms.length) { v.appendChild(empty('All clear', 'Nothing waits on you right now.', true)); return }
   qs.forEach(function (q) { v.appendChild(drawQuestion(q)) })
   ts.forEach(function (t) { v.appendChild(drawTask(t)) })
   as.forEach(function (a) { v.appendChild(drawApproval(a)) })
   ps.forEach(function (c) { v.appendChild(drawPermission(c)) })
+  ms.forEach(function (c) { v.appendChild(drawMcpQuestion(c)) })
+}
+/* an MCP server's question (a form or a link) is answered in the card's own dialog on the PC: no buttons here */
+function drawMcpQuestion(c) {
+  var box = glass('div', 'item')
+  box.appendChild(kind('MCP question'))
+  box.appendChild(el('div', 'q', split(c.title).name))
+  box.appendChild(el('div', 'from', (c.detail || '').replace(/^mcp: /, '')))
+  box.appendChild(el('div', 'from', 'Answer it in the card on the PC.'))
+  return box
 }
 
 /* ---------- report ---------- */

@@ -14,6 +14,8 @@ const HOOK_EVENTS = [
   'PostToolUse',
   'PostToolUseFailure',
   'Notification',
+  'Elicitation',
+  'ElicitationResult',
   'PermissionDenied',
   'Stop',
   'StopFailure',

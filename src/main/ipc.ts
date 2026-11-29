@@ -57,7 +57,7 @@ import { OutputBatcher } from './pty-output'
 import type { BrowserManager } from './browser-manager'
 import { findNodeBinary } from './node-runner'
 import { decryptToken, encryptToken, type Updater } from './updater'
-import { synthesize, ttsKeyFor, ttsKeyPatch } from './tts'
+import { cancelSpeech, synthesize, ttsKeyFor, ttsKeyPatch } from './tts'
 import { ensureViews, publishReport, publishUpdate, testNotion, type NotionTarget } from './notion'
 import { NOTION_VIEWS, notionDatabaseId, TASK_SCHEMA, UPDATE_SCHEMA } from '@shared/notion'
 import { NotionMap, TaskSync } from './notion-sync'
@@ -3876,6 +3876,7 @@ export function registerIpc(ctx: MainContext): void {
 
   const TTS_KEY_ENGINES: TtsKeyEngine[] = ['gemini', 'openai', 'elevenlabs']
   ipcMain.handle(IPC.ttsSynthesize, (_e, text: string) => synthesize(store.getSettings(), String(text ?? '').trim()))
+  ipcMain.handle(IPC.ttsCancel, () => cancelSpeech())
   ipcMain.handle(IPC.ttsSetKey, (_e, engine: TtsKeyEngine, key: string) => {
     if (!TTS_KEY_ENGINES.includes(engine)) return { ok: false, hasKey: false }
     const settings = store.getSettings()

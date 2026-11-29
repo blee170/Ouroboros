@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { phrase, readAloudText } from '@shared/announce'
-import { MAX_TTS_CHARS, SPEECH_PIECE_MAX, speakPieces, speechPieces, windowsUtterance } from '@shared/tts'
+import { MAX_TTS_CHARS, SPEECH_PIECE_MAX, SPEECH_SILENCE_MS, speakPieces, speechPieces, speechSilenceMs, windowsUtterance } from '@shared/tts'
 
 /** The words of a text in order: a piece that ends inside a word shows up as a word the text does not have. */
 const words = (s: string): string[] => s.split(/\s+/).filter(Boolean)
@@ -429,6 +429,25 @@ describe('speakPieces: a slow voice cannot hold the speaker for minutes', () => 
     expect(r.played).toEqual(['ONE'])
     expect(r.asked).toEqual(['one', 'two'])
     expect(r.fellBack).toEqual([1])
+  })
+
+  it('Voicebox has no silence limit: a piece made ten minutes after the last was heard still plays in its voice', async () => {
+    expect(speechSilenceMs('voicebox')).toBeUndefined()
+    expect(speechSilenceMs('gemini')).toBe(SPEECH_SILENCE_MS)
+    const r = rig()
+    const said = speakPieces(['one', 'two'], r.voice, { silenceMs: speechSilenceMs('voicebox') })
+    await wait()
+    r.request('one').resolve('ONE')
+    await wait()
+    r.clip('ONE').resolve()
+    await wait(10 * 60_000)
+    expect(r.fellBack).toEqual([])
+    r.request('two').resolve('TWO')
+    await wait()
+    r.clip('TWO').resolve()
+    expect(await said).toEqual({})
+    expect(r.played).toEqual(['ONE', 'TWO'])
+    expect(r.fellBack).toEqual([])
   })
 
   it('does not fall back while each piece is ready within 20 s of the last, however long the whole text takes', async () => {

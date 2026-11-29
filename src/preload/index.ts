@@ -247,6 +247,7 @@ const api: OuroborosApi = {
   },
   tts: {
     synthesize: (text) => ipcRenderer.invoke(IPC.ttsSynthesize, text),
+    cancel: () => ipcRenderer.invoke(IPC.ttsCancel),
     setKey: (engine, key) => ipcRenderer.invoke(IPC.ttsSetKey, engine, key),
     keys: () => ipcRenderer.invoke(IPC.ttsKeys)
   },

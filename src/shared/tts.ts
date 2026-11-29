@@ -292,6 +292,15 @@ export interface PieceVoice<Clip> {
  */
 export const SPEECH_SILENCE_MS = 20_000
 
+/**
+ * The silence limit for an engine. Voicebox has none: the owner would rather wait for the voice he chose than hear the
+ * Windows one mid-reading (2026-11-29), so its next sentence plays once Voicebox has made it, however long that takes
+ * (main still gives up on a generation that never ends, and a failed one still goes to the Windows voice).
+ */
+export function speechSilenceMs(engine: TtsEngine): number | undefined {
+  return engine === 'voicebox' ? undefined : SPEECH_SILENCE_MS
+}
+
 export interface PieceBounds {
   /** once a piece has been heard, how long the next may take to be ready before every piece left goes to `fallback` */
   silenceMs?: number

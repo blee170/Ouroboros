@@ -15,14 +15,27 @@ import { log } from './diagnostics'
 import { decryptToken, encryptToken } from './updater'
 
 const TIMEOUT_MS = 20_000
-/** Voicebox is local and free, and a cloned voice on the CPU backend takes 20 s and more per sentence (plus a model load). */
+/** Voicebox's /generate only queues the clip and answers at once; this bounds that call, not the making. */
 const VOICEBOX_TIMEOUT_MS = 120_000
 /**
- * A heavy voice is slow for every character: "Sohee" (a qwen clone on a shared RTX 4090) took 0.65 to 1.58 s a
- * character (measured 2026-11-28), so a whole 80-character sentence needs up to 126 s. The wait grows with the text,
- * a quarter over the slowest seen, and is never shorter than VOICEBOX_TIMEOUT_MS.
+ * How long a clip Voicebox still reports as generating is waited for. The owner would rather wait for the chosen voice
+ * than hear the Windows one (2026-11-29): "Sohee" (a qwen clone on a shared RTX 4090) took 0.65 to 1.58 s a character
+ * (measured 2026-11-28), and a busy GPU or a model load adds more. Only a generation that never ends is given up.
  */
-const VOICEBOX_MS_PER_CHAR = 2_000
+const VOICEBOX_MAX_WAIT_MS = 20 * 60_000
+/** Progress checks that may fail in a row (Voicebox busy, a slow answer) before the wait ends with the last error. */
+const VOICEBOX_POLL_MISSES = 5
+
+/** Bumped by cancelSpeech: a Voicebox wait begun under an older value ends at its next check. */
+let speechStops = 0
+
+/**
+ * The renderer stopped speaking (a read-aloud exchange was closed): every Voicebox clip being waited for is given up
+ * and Voicebox told to stop making it, so the stop does not wait out a generation of many minutes nobody will hear.
+ */
+export function cancelSpeech(): void {
+  speechStops++
+}
 
 /** One file per engine + request body (model, voice, style, text); a changed model or voice is a new clip. */
 function cacheFile(engine: string, req: TtsRequest): string {
@@ -60,7 +73,8 @@ export async function synthesize(settings: AppSettings, text: string): Promise<T
     log(`tts ${s.engine}: no key saved`)
     return { ok: false, error: `No ${s.engine} key saved in Settings` }
   }
-  const timeoutMs = local ? Math.max(VOICEBOX_TIMEOUT_MS, text.length * VOICEBOX_MS_PER_CHAR) : TIMEOUT_MS
+  const timeoutMs = local ? VOICEBOX_TIMEOUT_MS : TIMEOUT_MS
+  const stopped = speechStops
   let req: TtsRequest
   let bytes: Uint8Array
   let file: string | undefined
@@ -111,28 +125,45 @@ export async function synthesize(settings: AppSettings, text: string): Promise<T
     } else if (req.response === 'voicebox-json') {
       // /generate answers at once with a generation record; the clip exists once /history/{id} says completed
       // (the audio route answers 500 until then). One deadline covers the whole wait.
-      const deadline = Date.now() + timeoutMs
+      const deadline = Date.now() + VOICEBOX_MAX_WAIT_MS
       let g = voiceboxGeneration(await res.json())
       if (!g) return { ok: false, error: 'Voicebox: no generation record in the answer' }
+      // Voicebox would keep its GPU on a clip nobody will play
+      const cancel = (id: string): void => void fetch(voiceboxUrl('cancel', id), { method: 'POST', signal: AbortSignal.timeout(3000) }).catch(() => {})
+      let misses = 0
       while (g.status === 'generating') {
+        if (stopped !== speechStops) {
+          cancel(g.id)
+          return { ok: false, error: 'Voicebox: stopped' }
+        }
         if (Date.now() > deadline) {
-          // Voicebox would keep the CPU on a clip nobody will play
-          void fetch(voiceboxUrl('cancel', g.id), { method: 'POST', signal: AbortSignal.timeout(3000) }).catch(() => {})
-          return { ok: false, error: `Voicebox: not finished within ${timeoutMs / 1000} s (a cloned voice on its CPU backend is slow; its GPU backend is in Voicebox's Settings)` }
+          cancel(g.id)
+          return { ok: false, error: `Voicebox: not finished within ${VOICEBOX_MAX_WAIT_MS / 60_000} minutes (a cloned voice on its CPU backend is slow; its GPU backend is in Voicebox's Settings)` }
         }
         await new Promise((r) => setTimeout(r, 400))
         step = 'the progress check'
         stepMs = 5000
-        const h = await fetch(voiceboxUrl('history', g.id), { signal: AbortSignal.timeout(stepMs) })
-        if (!h.ok) return { ok: false, error: ttsError(s.engine, h.status, await h.text().catch(() => '')) }
-        g = voiceboxGeneration(await h.json()) ?? { id: g.id, status: 'failed', error: 'no generation record' }
+        // a long wait makes thousands of checks: one that fails or is slow is not the end of the clip, a run of them is
+        try {
+          const h = await fetch(voiceboxUrl('history', g.id), { signal: AbortSignal.timeout(stepMs) })
+          if (!h.ok) {
+            const err = ttsError(s.engine, h.status, await h.text().catch(() => ''))
+            if (++misses >= VOICEBOX_POLL_MISSES) return { ok: false, error: err }
+            continue
+          }
+          g = voiceboxGeneration(await h.json()) ?? { id: g.id, status: 'failed', error: 'no generation record' }
+          misses = 0
+        } catch (err) {
+          if (++misses >= VOICEBOX_POLL_MISSES) throw err
+        }
       }
       if (g.status === 'failed') {
         log(`tts voicebox: generation failed: ${g.error ?? ''}`)
         return { ok: false, error: `Voicebox: ${g.error ?? 'generation failed'}` }
       }
       step = 'the audio'
-      stepMs = Math.max(1000, deadline - Date.now())
+      // the clip is made: reading it from the local app takes moments, not the rest of the making's wait
+      stepMs = 30_000
       const a = await fetch(voiceboxUrl('audio', g.id), { signal: AbortSignal.timeout(stepMs) })
       if (!a.ok) return { ok: false, error: ttsError(s.engine, a.status, await a.text().catch(() => '')) }
       bytes = new Uint8Array(await a.arrayBuffer())

@@ -158,6 +158,7 @@ export const IPC = {
   updateSetToken: 'update:setToken',
   updateStatus: 'update:status',
   ttsSynthesize: 'tts:synthesize',
+  ttsCancel: 'tts:cancel',
   ttsSetKey: 'tts:setKey',
   ttsKeys: 'tts:keys',
   notionSetToken: 'notion:setToken',
@@ -755,6 +756,8 @@ export interface OuroborosApi {
   tts: {
     /** Audio for `text` from the engine chosen in Settings (cached per sentence); `ok: false` for Windows voices or an engine error. */
     synthesize(text: string): Promise<TtsResult>
+    /** Speech was stopped: a Voicebox clip still being made is given up (its synthesize answers an error) and Voicebox told to stop. */
+    cancel(): Promise<void>
     /** Store (encrypted) an engine's API key; empty string clears it. */
     setKey(engine: TtsKeyEngine, key: string): Promise<{ ok: boolean; hasKey: boolean }>
     /** Which engines have a key saved. */

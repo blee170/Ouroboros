@@ -1,5 +1,5 @@
 import { phrase, type AnnounceLang, type AnnouncePayload } from '@shared/announce'
-import { SPEECH_SILENCE_MS, speakPieces, speechPieces, ttsSettings, windowsUtterance } from '@shared/tts'
+import { speakPieces, speechPieces, speechSilenceMs, ttsSettings, windowsUtterance } from '@shared/tts'
 import { useBoard } from '@/store/board'
 
 /**
@@ -81,8 +81,9 @@ function play(bytes: Uint8Array, mime: string): Promise<void> {
 
 /**
  * Say any text: the chosen engine, else the Windows voice. A long text goes in sentence pieces, the next made while
- * one plays, so a slow local voice starts within one piece's time and no request runs into main's limit; a piece
- * that keeps the speaker silent too long sends the rest to the Windows voice. Resolves once all of it has been said,
+ * one plays, so a slow local voice starts within one piece's time and no request runs into main's limit; with a cloud
+ * engine a piece that keeps the speaker silent too long sends the rest to the Windows voice, while a Voicebox piece is
+ * waited for until it is made (speechSilenceMs). Resolves once all of it has been said,
  * or once `stop` has dropped what was left.
  */
 async function say(text: (lang: AnnounceLang) => string, lang: AnnounceLang, stop?: AbortSignal): Promise<{ error?: string; note?: string }> {
@@ -94,6 +95,9 @@ async function say(text: (lang: AnnounceLang) => string, lang: AnnounceLang, sto
   }
   const pieces = speechPieces(text(lang))
   let note: string | undefined
+  // a stop must not wait out a Voicebox clip of many minutes nobody will hear: main gives it up and tells Voicebox
+  const cancel = (): void => void window.ouroboros.tts.cancel().catch(() => undefined)
+  stop?.addEventListener('abort', cancel, { once: true })
   const r = await speakPieces(
     pieces,
     {
@@ -107,8 +111,8 @@ async function say(text: (lang: AnnounceLang) => string, lang: AnnounceLang, sto
       // nothing said yet: the whole text as before (a Korean sentence can still turn English); else what is left
       fallback: (from) => speakWindows(from === 0 ? text : () => pieces.slice(from).join(' '), lang, stop)
     },
-    { silenceMs: SPEECH_SILENCE_MS, signal: stop }
-  )
+    { silenceMs: speechSilenceMs(tts.engine), signal: stop }
+  ).finally(() => stop?.removeEventListener('abort', cancel))
   if (r.error) {
     console.warn(`[tts] ${tts.engine}: ${r.error} — Windows voice instead`)
     return { error: r.error }

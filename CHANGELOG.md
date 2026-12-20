@@ -6,6 +6,8 @@ Each version lists what changed under **Added**, **Changed**, **Fixed**, **Secur
 
 ## [Unreleased]
 
+## [0.20.11] — 2026-12-20
+
 ### Added
 - **The log says what the app's memory is made of.** Measured on a four-day run: the main process held 3.2 GB of committed memory and nothing recorded what it was. `main.log` now gets a `[memory]` line a minute after start and every ten minutes: the main process's resident size, JS heap, memory outside the heap, its open handles by kind, and each kind of app process with its count and MB.
   - Checked: typecheck, build, vitest (the line's text). **Not verified**: the built app; the cause of the 3.2 GB is not known yet.

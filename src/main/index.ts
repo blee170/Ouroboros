@@ -1,6 +1,7 @@
 import { BrowserWindow, Menu, Notification, Tray, app, crashReporter, dialog, globalShortcut, nativeImage, session, shell } from 'electron'
 import { whisper } from './stt'
 import { initDiagnostics, log, logPath } from './diagnostics'
+import { startMemoryLog } from './memory-log'
 import { secondLaunchBeforeWindow, startupFailureText, stillStartingText } from './startup'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -337,6 +338,7 @@ async function main(): Promise<void> {
   // a CLI that updated itself is checked against what Ouroboros relies on: a while after start, then every 6 hours
   setTimeout(() => void ctx.cliWatch.refresh(), 45_000)
   setInterval(() => void ctx.cliWatch.refresh(), 6 * 3_600_000)
+  startMemoryLog(() => app.getAppMetrics())
   const phoneView = store.getSettings().phone
   if (phoneView?.enabled) {
     void ctx.phone.apply(phoneView).then((err) => {

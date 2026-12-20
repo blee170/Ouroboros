@@ -1,7 +1,7 @@
 /**
  * Speech to text for the voice composer: the owner's OpenAI key (the one Settings → Voice announcements keeps)
- * or a local whisper.cpp `whisper-server` the app starts on 127.0.0.1 from the paths in Settings and stops on
- * quit. Audio comes in as a 16 kHz mono WAV from the renderer; only text goes back.
+ * or a local whisper.cpp `whisper-server` the app starts on 127.0.0.1 from the paths in Settings and stops after
+ * ten minutes without a take, and on quit. Audio comes in as a 16 kHz mono WAV from the renderer; only text goes back.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -17,6 +17,8 @@ const OPENAI_URL = 'https://api.openai.com/v1/audio/transcriptions'
 const TIMEOUT_MS = 30_000
 /** a WAV of 30 s at 16 kHz mono 16-bit is ~960 KB; anything far past that is not from our recorder */
 export const MAX_WAV_BYTES = 2_000_000
+/** the loaded model holds gigabytes: the server goes after this long without a take and starts again on the next one */
+export const WHISPER_IDLE_MS = 10 * 60_000
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -30,17 +32,19 @@ function freePort(): Promise<number> {
   })
 }
 
-/** The local whisper-server: started on first use, restarted when its paths change, stopped on quit. */
+/** The local whisper-server: started on first use, restarted when its paths change, stopped when idle and on quit. */
 class WhisperServer {
   private child: ChildProcess | undefined
   private key = ''
   private ready: Promise<string> | undefined
   /** bumped by stop(): a start still waiting for its port gives up instead of spawning an orphan */
   private generation = 0
+  private idle: NodeJS.Timeout | undefined
 
   /** The base URL of a running server for these paths, starting it if needed. */
   url(exe: string, model: string): Promise<string> {
     const key = `${exe}\0${model}`
+    this.busy()
     if (this.ready && this.key === key && this.child && this.child.exitCode === null) return this.ready
     this.stop()
     this.key = key
@@ -85,7 +89,24 @@ class WhisperServer {
     throw new Error('whisper-server did not start within 2 minutes')
   }
 
+  /** A take is on its way: the idle stop waits for rest(). */
+  busy(): void {
+    clearTimeout(this.idle)
+    this.idle = undefined
+  }
+
+  /** A take is done: the server stops if no other comes in time. */
+  rest(): void {
+    this.busy()
+    this.idle = setTimeout(() => {
+      if (this.child) log('[voice] whisper-server stopped after 10 minutes without a take')
+      this.stop()
+    }, WHISPER_IDLE_MS)
+    this.idle.unref()
+  }
+
   stop(): void {
+    this.busy()
     this.generation++
     this.child?.kill()
     this.child = undefined
@@ -136,12 +157,16 @@ export async function transcribe(settings: AppSettings, wav: Uint8Array, overrid
     return r.ok ? r : { ok: false, error: `OpenAI ${r.error}` }
   }
   if (!v.whisperServerPath || !v.whisperModelPath) return { ok: false, error: 'set the whisper-server and model paths in Settings → Voice' }
-  let base: string
   try {
-    base = await whisper.url(v.whisperServerPath, v.whisperModelPath)
-  } catch (err) {
-    return { ok: false, error: (err as Error).message }
+    let base: string
+    try {
+      base = await whisper.url(v.whisperServerPath, v.whisperModelPath)
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+    const r = await post(`${base}/inference`, form(wav, sttFields('whisper', v.language)), {})
+    return r.ok ? r : { ok: false, error: `whisper ${r.error}` }
+  } finally {
+    whisper.rest()
   }
-  const r = await post(`${base}/inference`, form(wav, sttFields('whisper', v.language)), {})
-  return r.ok ? r : { ok: false, error: `whisper ${r.error}` }
 }

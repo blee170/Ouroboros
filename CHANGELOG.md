@@ -6,6 +6,14 @@ Each version lists what changed under **Added**, **Changed**, **Fixed**, **Secur
 
 ## [Unreleased]
 
+### Added
+- **The log says what the app's memory is made of.** Measured on a four-day run: the main process held 3.2 GB of committed memory and nothing recorded what it was. `main.log` now gets a `[memory]` line a minute after start and every ten minutes: the main process's resident size, JS heap, memory outside the heap, its open handles by kind, and each kind of app process with its count and MB.
+  - Checked: typecheck, build, vitest (the line's text). **Not verified**: the built app; the cause of the 3.2 GB is not known yet.
+
+### Changed
+- **The local whisper-server stops after ten minutes without a take.** It stayed up with its model loaded (3.1 GB committed with large-v3-turbo) from the first voice take until the app quit. It now stops ten minutes after the last take and starts again on the next one, which then waits for the model to load.
+  - Checked: typecheck, build, vitest (the stop counts from the newest take; none while a take is transcribed; the second red with the hold taken out). **Not verified**: a real whisper-server in the built app.
+
 ## [0.20.10] — 2026-11-30
 
 ### Added
